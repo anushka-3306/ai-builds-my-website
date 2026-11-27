@@ -30,4 +30,16 @@ class Business extends Model
 {
     return $this->hasMany(ExtractedFact::class);
 }
+public function websiteGenerations(): HasMany
+{
+    return $this->hasMany(WebsiteGeneration::class);
+}
+public function publishedWebsites(): HasMany
+{
+    return $this->hasMany(PublishedWebsite::class);
+}
+public function auditLogs(): HasMany
+{
+    return $this->hasMany(AuditLog::class);
+}
 }

@@ -34,4 +34,8 @@ class User extends Authenticatable
 {
     return $this->hasMany(Business::class);
 }
+public function auditLogs(): HasMany
+{
+    return $this->hasMany(AuditLog::class);
+}
 }
