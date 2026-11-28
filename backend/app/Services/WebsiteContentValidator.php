@@ -7,6 +7,10 @@ use App\Models\ExtractedFact;
 
 class WebsiteContentValidator
 {
+    public function __construct(
+        private SemanticFactVerifier $semanticVerifier
+    ) {}
+
     /**
      * Retrieve only verified, source-supported facts.
      */
@@ -34,26 +38,87 @@ class WebsiteContentValidator
     }
 
     /**
-     * Validate generated text claim by claim.
+     * Expand list-valued facts into individually verifiable items.
+     */
+    private function expandTrustedFacts(array $trustedFacts): array
+    {
+        $expandedFacts = [];
+
+        foreach ($trustedFacts as $fact) {
+            $factValue = trim($fact['fact_value'] ?? '');
+
+            if ($factValue === '') {
+                continue;
+            }
+
+            $values = [$factValue];
+
+            if (
+                in_array(
+                    $fact['fact_key'] ?? '',
+                    ['practice_areas', 'services', 'products', 'offerings'],
+                    true
+                )
+                && str_contains($factValue, ',')
+            ) {
+                $items = array_filter(
+                    array_map('trim', explode(',', $factValue))
+                );
+
+                $values = array_merge($values, $items);
+            }
+
+            foreach (array_unique($values) as $value) {
+                $expandedFacts[] = [
+                    'fact_key' => $fact['fact_key'],
+                    'fact_value' => $value,
+                    'evidence_excerpt' => $fact['evidence_excerpt'] ?? null,
+                    'source_name' => $fact['source_name'] ?? null,
+                ];
+            }
+        }
+
+        return $expandedFacts;
+    }
+
+    /**
+     * Validate a single text value.
      *
-     * A verified phrase cannot approve additional unsupported
-     * information appearing in the same sentence.
+     * This remains available for individual validation calls.
+     * Internally, it delegates to the batch validator.
      */
     public function validateText(
         string $text,
         array $trustedFacts
     ): array {
-        $normalizedText = $this->normalizeText($text);
+        $results = $this->validateTexts([$text], $trustedFacts);
 
-        if ($normalizedText === '') {
-            return [
-                'status' => 'empty',
-                'message' => 'No content was provided.',
-                'matched_facts' => [],
-                'claims' => [],
-            ];
-        }
+        return $results[0] ?? [
+            'status' => 'needs_review',
+            'message' => 'No validation result was returned.',
+            'matched_facts' => [],
+            'claims' => [],
+        ];
+    }
 
+    /**
+     * Validate multiple text values using a single semantic
+     * verification request for all unresolved claims.
+     *
+     * Stage 1:
+     * Perform deterministic exact matching for every claim.
+     *
+     * Stage 2:
+     * Collect unresolved claims across all text values and
+     * verify them together using one Gemini API request.
+     *
+     * Returns one validation result for every input text,
+     * preserving the original input order.
+     */
+    public function validateTexts(
+        array $texts,
+        array $trustedFacts
+    ): array {
         $contextOnlyKeys = [
             'business_name',
             'business_category',
@@ -62,7 +127,7 @@ class WebsiteContentValidator
         $substantiveFacts = [];
         $contextFacts = [];
 
-        foreach ($trustedFacts as $fact) {
+        foreach ($this->expandTrustedFacts($trustedFacts) as $fact) {
             if (
                 in_array(
                     $fact['fact_key'] ?? '',
@@ -79,122 +144,266 @@ class WebsiteContentValidator
             );
 
             if (
-                $factValue !== '' &&
-                mb_strlen($factValue) >= 15
+                $factValue !== ''
+                && mb_strlen($factValue) >= 3
             ) {
                 $substantiveFacts[] = $fact;
             }
         }
 
-        // Divide the generated content into individual claims.
-        $claims = preg_split(
-            '/(?<=[.!?])\s+/u',
-            trim($text),
-            -1,
-            PREG_SPLIT_NO_EMPTY
-        );
+        $results = [];
+        $pendingSemanticClaims = [];
+        $pendingClaimLocations = [];
 
-        $claimResults = [];
-        $allMatchedFacts = [];
-        $allClaimsSupported = true;
+        /*
+         * STAGE 1: Exact matching for every input text.
+         */
+        foreach ($texts as $textIndex => $text) {
+            $text = is_string($text) ? $text : '';
 
-        foreach ($claims as $claim) {
-            $normalizedClaim = $this->normalizeText($claim);
+            $normalizedText = $this->normalizeText($text);
 
-            if ($normalizedClaim === '') {
+            if ($normalizedText === '') {
+                $results[$textIndex] = [
+                    'status' => 'empty',
+                    'message' => 'No content was provided.',
+                    'matched_facts' => [],
+                    'claims' => [],
+                ];
+
                 continue;
             }
 
-            $matchedFacts = [];
-            $remainingText = $normalizedClaim;
+            $claims = preg_split(
+                '/(?<=[.!?])\s+/u',
+                trim($text),
+                -1,
+                PREG_SPLIT_NO_EMPTY
+            );
 
-            // Find and remove directly matched verified facts.
-            foreach ($substantiveFacts as $fact) {
-                $factValue = $this->normalizeText(
-                    $fact['fact_value']
+            $claimResults = [];
+
+            foreach ($claims as $claimIndex => $claim) {
+                $normalizedClaim = $this->normalizeText($claim);
+
+                if ($normalizedClaim === '') {
+                    continue;
+                }
+
+                $matchedFacts = [];
+                $remainingText = $normalizedClaim;
+
+                /*
+                 * First, match substantive verified facts.
+                 */
+                foreach ($substantiveFacts as $fact) {
+                    $factValue = $this->normalizeText(
+                        $fact['fact_value']
+                    );
+
+                    $pattern = '/(?<![\p{L}\p{N}])'
+                        . preg_quote($factValue, '/')
+                        . '(?![\p{L}\p{N}])/u';
+
+                    if (preg_match($pattern, $remainingText)) {
+                        $matchedFacts[] = [
+                            'fact_key' => $fact['fact_key'],
+                            'fact_value' => $fact['fact_value'],
+                            'source_name' => $fact['source_name'],
+                        ];
+
+                        $remainingText = preg_replace(
+                            $pattern,
+                            ' ',
+                            $remainingText
+                        );
+                    }
+                }
+
+                /*
+                 * Remove standalone business identity information.
+                 */
+                foreach ($contextFacts as $fact) {
+                    $contextValue = $this->normalizeText(
+                        $fact['fact_value'] ?? ''
+                    );
+
+                    if ($contextValue !== '') {
+                        $pattern = '/(?<![\p{L}\p{N}])'
+                            . preg_quote($contextValue, '/')
+                            . '(?![\p{L}\p{N}])/u';
+
+                        $remainingText = preg_replace(
+                            $pattern,
+                            ' ',
+                            $remainingText
+                        );
+                    }
+                }
+
+                /*
+                 * Remove common grammatical filler words.
+                 */
+                $remainingText = $this->removeFillerWords(
+                    $remainingText
                 );
 
-                if (str_contains($remainingText, $factValue)) {
-                    $matchedFacts[] = [
-                        'fact_key' => $fact['fact_key'],
-                        'fact_value' => $fact['fact_value'],
-                        'source_name' => $fact['source_name'],
+                $isSupported = (
+                    !empty($matchedFacts)
+                    && trim($remainingText) === ''
+                );
+
+                $claimResults[$claimIndex] = [
+                    'claim' => $claim,
+                    'status' => $isSupported
+                        ? 'supported'
+                        : 'needs_review',
+                    'validation_method' => $isSupported
+                        ? 'exact_match'
+                        : 'pending_semantic',
+                    'matched_facts' => $matchedFacts,
+                    'unmatched_content' => $remainingText,
+                    'semantic_verification' => null,
+                ];
+
+                /*
+                 * Store unresolved claims for the global batch.
+                 */
+                if (!$isSupported) {
+                    $pendingSemanticClaims[] = $claim;
+
+                    $pendingClaimLocations[] = [
+                        'text_index' => $textIndex,
+                        'claim_index' => $claimIndex,
                     ];
-
-                    $remainingText = str_replace(
-                        $factValue,
-                        ' ',
-                        $remainingText
-                    );
                 }
             }
 
-            // Business names and categories provide context only.
-            foreach ($contextFacts as $fact) {
-                $contextValue = $this->normalizeText(
-                    $fact['fact_value'] ?? ''
-                );
-
-                if ($contextValue !== '') {
-                    $remainingText = str_replace(
-                        $contextValue,
-                        ' ',
-                        $remainingText
-                    );
-                }
-            }
-
-            // Remove common grammatical words that may remain
-            // after removing a directly matched verified phrase.
-            $remainingText = $this->removeFillerWords(
-                $remainingText
-            );
-
-            $hasUnsupportedContent = trim($remainingText) !== '';
-
-            $isSupported = (
-                !empty($matchedFacts) &&
-                !$hasUnsupportedContent
-            );
-
-            if (!$isSupported) {
-                $allClaimsSupported = false;
-            }
-
-            foreach ($matchedFacts as $matchedFact) {
-                $allMatchedFacts[] = $matchedFact;
-            }
-
-            $claimResults[] = [
-                'claim' => $claim,
-                'status' => $isSupported
-                    ? 'supported'
-                    : 'needs_review',
-                'matched_facts' => $matchedFacts,
-                'unmatched_content' => $remainingText,
+            $results[$textIndex] = [
+                'status' => 'needs_review',
+                'message' => 'Validation is being completed.',
+                'matched_facts' => [],
+                'claims' => $claimResults,
             ];
         }
 
-        $finalStatus = (
-            !empty($claimResults) &&
-            $allClaimsSupported
-        ) ? 'supported' : 'needs_review';
+        /*
+         * STAGE 2: One semantic verification request for
+         * all unresolved claims across all input text values.
+         */
+        if (!empty($pendingSemanticClaims)) {
+            $semanticResults = $this->semanticVerifier->verifyClaims(
+                $pendingSemanticClaims,
+                $trustedFacts
+            );
 
-        return [
-            'status' => $finalStatus,
-            'message' => $finalStatus === 'supported'
-                ? 'All claims directly match verified source information.'
-                : 'One or more claims contain unmatched information and require review.',
-            'matched_facts' => $allMatchedFacts,
-            'claims' => $claimResults,
-        ];
+            foreach ($pendingClaimLocations as $position => $location) {
+                $textIndex = $location['text_index'];
+                $claimIndex = $location['claim_index'];
+
+                $semanticResult = $semanticResults[$position]
+                    ?? [
+                        'status' => 'uncertain',
+                        'matched_facts' => [],
+                        'unsupported_details' => [],
+                        'reason' => 'No semantic verification result was returned.',
+                    ];
+
+                $claimSupported = (
+                    ($semanticResult['status'] ?? null) === 'supported'
+                    && !empty($semanticResult['matched_facts'])
+                    && empty($semanticResult['unsupported_details'])
+                );
+
+                $results[$textIndex]['claims'][$claimIndex]['status'] =
+                    $claimSupported
+                        ? 'supported'
+                        : 'needs_review';
+
+                $results[$textIndex]['claims'][$claimIndex]['validation_method'] =
+                    'semantic';
+
+                /*
+                 * Preserve any supporting evidence even when
+                 * other parts of the claim remain unsupported.
+                 */
+                if (!empty($semanticResult['matched_facts'])) {
+                    $results[$textIndex]['claims'][$claimIndex]['matched_facts'] =
+                        $semanticResult['matched_facts'];
+                }
+
+                $results[$textIndex]['claims'][$claimIndex]['unmatched_content'] =
+                    $claimSupported
+                        ? ''
+                        : $results[$textIndex]['claims'][$claimIndex]['unmatched_content'];
+
+                $results[$textIndex]['claims'][$claimIndex]['semantic_verification'] =
+                    $semanticResult;
+            }
+        }
+
+        /*
+         * STAGE 3: Recalculate the final status and evidence
+         * independently for each original text value.
+         */
+        foreach ($results as $textIndex => &$result) {
+            if (($result['status'] ?? '') === 'empty') {
+                continue;
+            }
+
+            $claimResults = $result['claims'] ?? [];
+
+            ksort($claimResults);
+
+            $claimResults = array_values($claimResults);
+
+            $allClaimsSupported = (
+                !empty($claimResults)
+                && collect($claimResults)->every(
+                    fn (array $claim) =>
+                        $claim['status'] === 'supported'
+                )
+            );
+
+            $allMatchedFacts = [];
+
+            foreach ($claimResults as $claimResult) {
+                foreach (
+                    $claimResult['matched_facts'] ?? []
+                    as $matchedFact
+                ) {
+                    $allMatchedFacts[] = $matchedFact;
+                }
+            }
+
+            $finalStatus = $allClaimsSupported
+                ? 'supported'
+                : 'needs_review';
+
+            $result = [
+                'status' => $finalStatus,
+                'message' => $finalStatus === 'supported'
+                    ? 'All claims are supported by verified source information.'
+                    : 'One or more claims require factual review.',
+                'matched_facts' => array_values(
+                    array_unique($allMatchedFacts, SORT_REGULAR)
+                ),
+                'claims' => $claimResults,
+            ];
+        }
+
+        unset($result);
+
+        /*
+         * Preserve the original input ordering.
+         */
+        ksort($results);
+
+        return array_values($results);
     }
 
     /**
      * Remove common grammatical words from unmatched text.
-     *
-     * This is not a semantic check. It only helps distinguish
-     * grammatical connectors from potentially factual content.
      */
     private function removeFillerWords(string $text): string
     {

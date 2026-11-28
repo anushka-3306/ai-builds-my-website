@@ -1,7 +1,7 @@
 <?php
 
 namespace App\Services;
-
+use RuntimeException;
 use App\Models\WebsiteGeneration;
 use Illuminate\Support\Facades\DB;
 
@@ -461,38 +461,72 @@ HTML;
             : '#3B5948';
     }
 
-    /**
-     * Render and persist the website and individual sections.
-     */
-    public function renderAndSave(
-        WebsiteGeneration $generation
-    ): WebsiteGeneration {
-        $generation->load('sections');
-
-        $completeHtml = $this->render($generation);
-
-        DB::transaction(function () use (
-            $generation,
-            $completeHtml
-        ) {
-            $generation->update([
-                'generated_html' => $completeHtml,
-            ]);
-
-            foreach ($generation->sections as $section) {
-                $sectionHtml = $this->renderSection(
-                    $section->section_key,
-                    $section->section_name,
-                    $section->content_data ?? []
-                );
-
-                $section->update([
-                    'html_content' => $sectionHtml,
-                    'status' => 'rendered',
-                ]);
-            }
-        });
-
-        return $generation->fresh()->load('sections');
+    
+/**
+ * Render and persist an approved website and its sections.
+ *
+ * Only completed generations containing approved sections
+ * may be rendered.
+ */
+public function renderAndSave(
+    WebsiteGeneration $generation
+): WebsiteGeneration {
+    // A generation must pass website-wide factual validation.
+    if ($generation->status !== 'completed') {
+        throw new RuntimeException(
+            'Cannot render a website that has not passed factual validation.'
+        );
     }
+
+    $generation->load('sections');
+
+    if ($generation->sections->isEmpty()) {
+        throw new RuntimeException(
+            'Cannot render a website without sections.'
+        );
+    }
+
+    // Every section must have passed validation previously.
+    // "rendered" is also accepted to allow safe re-rendering.
+    $invalidSections = $generation->sections->contains(
+        fn ($section) => !in_array(
+            $section->status,
+            ['generated', 'rendered'],
+            true
+        )
+    );
+
+    if ($invalidSections) {
+        throw new RuntimeException(
+            'Cannot render a website containing sections that require factual review.'
+        );
+    }
+
+    $completeHtml = $this->render($generation);
+
+    DB::transaction(function () use (
+        $generation,
+        $completeHtml
+    ) {
+        $generation->update([
+            'generated_html' => $completeHtml,
+        ]);
+
+        foreach ($generation->sections as $section) {
+            $sectionHtml = $this->renderSection(
+                $section->section_key,
+                $section->section_name,
+                $section->content_data ?? []
+            );
+
+            $section->update([
+                'html_content' => $sectionHtml,
+                'status' => 'rendered',
+            ]);
+        }
+    });
+
+    return $generation->fresh()->load('sections');
+}
+
 }

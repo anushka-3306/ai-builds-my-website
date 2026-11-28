@@ -11,7 +11,8 @@ use RuntimeException;
 class WebsiteGenerationService
 {
     public function __construct(
-        private GeminiService $gemini
+        private GeminiService $gemini,
+        private WebsiteContentValidator $contentValidator
     ) {}
 
     /**
@@ -107,6 +108,7 @@ FACTUAL ACCURACY RULES:
 
 8. Do not generate fake addresses, telephone numbers,
    email addresses, opening hours or social media links.
+
 9. Do not add adjectives or descriptive phrases that imply
    unverified business qualities. Words such as exquisite,
    premium, exceptional, authentic, expertly prepared,
@@ -225,6 +227,380 @@ PROMPT;
     }
 
     /**
+     * Convert generation facts into the format expected
+     * by WebsiteContentValidator.
+     */
+    private function prepareTrustedFacts(array $facts): array
+    {
+        return array_map(fn (array $fact) => [
+            'fact_key' => $fact['fact_key'],
+            'fact_value' => $fact['fact_value'],
+            'evidence_excerpt' => $fact['evidence_excerpt'] ?? null,
+            'source_name' => $fact['source'] ?? null,
+        ], $facts);
+    }
+
+    /**
+     * Normalize text for comparing context-only labels.
+     */
+    private function normalizeForComparison(string $text): string
+    {
+        $text = mb_strtolower($text);
+
+        $text = preg_replace(
+            '/[^\p{L}\p{N}\s]/u',
+            ' ',
+            $text
+        );
+
+        return trim(
+            preg_replace('/\s+/', ' ', $text)
+        );
+    }
+
+    /**
+     * Check whether a text value is just a business identity label.
+     *
+     * A standalone business name or category is not treated
+     * as a substantive factual claim.
+     */
+    private function isContextOnlyLabel(
+        string $text,
+        array $trustedFacts
+    ): bool {
+        $normalizedText = $this->normalizeForComparison($text);
+
+        foreach ($trustedFacts as $fact) {
+            if (!in_array(
+                $fact['fact_key'] ?? '',
+                ['business_name', 'business_category'],
+                true
+            )) {
+                continue;
+            }
+
+            $normalizedFact = $this->normalizeForComparison(
+                $fact['fact_value'] ?? ''
+            );
+
+            if (
+                $normalizedFact !== '' &&
+                $normalizedText === $normalizedFact
+            ) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Recognize a limited set of generic structural headings.
+     *
+     * Only the headline field is eligible. Other text fields,
+     * including descriptions and item descriptions, are still
+     * checked by the factual validator.
+     */
+    private function isStructuralHeading(
+        string $text,
+        ?string $fieldKey,
+        string $sectionKey,
+        array $trustedFacts
+    ): bool {
+        if ($fieldKey !== 'headline') {
+            return false;
+        }
+
+        $normalizedText = mb_strtolower(trim($text));
+
+        $businessNames = [];
+
+        foreach ($trustedFacts as $fact) {
+            if (($fact['fact_key'] ?? '') === 'business_name') {
+                $businessNames[] = mb_strtolower(
+                    trim($fact['fact_value'] ?? '')
+                );
+            }
+        }
+
+        $businessName = $businessNames[0] ?? '';
+
+        $allowedHeadings = [
+            'hero' => [
+                'home',
+            ],
+            'about' => [
+                'about us',
+                'about',
+            ],
+            'practice_areas' => [
+                'our practice areas',
+                'practice areas',
+            ],
+            'services' => [
+                'our services',
+                'services',
+            ],
+            'products' => [
+                'our products',
+                'products',
+            ],
+            'offerings' => [
+                'our offerings',
+                'offerings',
+            ],
+            'menu' => [
+                'our menu',
+                'menu',
+            ],
+            'contact' => [
+                'contact us',
+                'contact',
+            ],
+            'location' => [
+                'our location',
+                'location',
+            ],
+            'team' => [
+                'our team',
+                'team',
+            ],
+            'portfolio' => [
+                'our portfolio',
+                'portfolio',
+            ],
+            'gallery' => [
+                'our gallery',
+                'gallery',
+            ],
+            'testimonials' => [
+                'testimonials',
+            ],
+            'faq' => [
+                'frequently asked questions',
+                'faqs',
+            ],
+        ];
+
+        $headings = $allowedHeadings[$sectionKey] ?? [];
+
+        if (in_array($normalizedText, $headings, true)) {
+            return true;
+        }
+
+        // Allow conventional identity-based headings such as
+        // "About Lexora Legal" and "Contact Lexora Legal".
+        if ($businessName !== '') {
+            $identityHeadings = [
+                'about ' . $businessName,
+                'contact ' . $businessName,
+            ];
+
+            if (in_array($normalizedText, $identityHeadings, true)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Collect all substantive text values from website sections.
+     *
+     * CTA labels and button labels are excluded because they
+     * are interface text rather than factual business claims.
+     */
+    private function collectSectionText(
+        array $content,
+        string $sectionKey,
+        array $trustedFacts
+    ): array {
+        $textValues = [];
+
+        $collectText = function (
+            mixed $value,
+            ?string $key = null,
+            string $path = ''
+        ) use (
+            &$collectText,
+            &$textValues,
+            $sectionKey,
+            $trustedFacts
+        ): void {
+            if (in_array(
+                $key,
+                ['cta_text', 'button_text'],
+                true
+            )) {
+                return;
+            }
+
+            if (is_string($value) && trim($value) !== '') {
+                if ($this->isContextOnlyLabel($value, $trustedFacts)) {
+                    return;
+                }
+
+                if ($this->isStructuralHeading(
+                    $value,
+                    $key,
+                    $sectionKey,
+                    $trustedFacts
+                )) {
+                    return;
+                }
+
+                $textValues[] = [
+                    'text' => $value,
+                    'field_key' => $key,
+                    'path' => $path,
+                    'section_key' => $sectionKey,
+                ];
+
+                return;
+            }
+
+            if (is_array($value)) {
+                foreach ($value as $childKey => $childValue) {
+                    $childPath = $path === ''
+                        ? (string) $childKey
+                        : $path . '.' . $childKey;
+
+                    $collectText(
+                        $childValue,
+                        is_string($childKey) ? $childKey : null,
+                        $childPath
+                    );
+                }
+            }
+        };
+
+        $collectText($content);
+
+        return $textValues;
+    }
+
+    /**
+     * Validate every generated website section using one
+     * website-wide batch validation operation.
+     *
+     * The validator's validateTexts() method must return one
+     * result for each submitted text value, in the same order.
+     */
+    private function validateGeneratedSections(
+        array &$sections,
+        array $facts
+    ): array {
+        $trustedFacts = $this->prepareTrustedFacts($facts);
+
+        $allTextEntries = [];
+
+        // First pass: collect all substantive text across the
+        // complete website before invoking factual validation.
+        foreach ($sections as $sectionIndex => $section) {
+            $entries = $this->collectSectionText(
+                $section['content'],
+                $section['section_key'],
+                $trustedFacts
+            );
+
+            foreach ($entries as $entry) {
+                $entry['section_index'] = $sectionIndex;
+
+                $allTextEntries[] = $entry;
+            }
+        }
+
+        // One call for the complete website.
+        // Exact matches and semantic verification will be
+        // handled inside WebsiteContentValidator.
+        $validationResults = $this->contentValidator->validateTexts(
+            array_column($allTextEntries, 'text'),
+            $trustedFacts
+        );
+
+        if (count($validationResults) !== count($allTextEntries)) {
+            throw new RuntimeException(
+                'The factual validator returned an unexpected number of results.'
+            );
+        }
+
+        // Prepare independent validation containers for sections.
+        $sectionValidations = [];
+
+        foreach ($sections as $index => $section) {
+            $sectionValidations[$index] = [
+                'status' => 'needs_review',
+                'claims' => [],
+                'matched_facts' => [],
+            ];
+        }
+
+        // Map each batch result back to its original section.
+        foreach ($allTextEntries as $index => $entry) {
+            $validation = $validationResults[$index];
+            $sectionIndex = $entry['section_index'];
+
+            foreach ($validation['claims'] ?? [] as $claim) {
+                $sectionValidations[$sectionIndex]['claims'][] = $claim;
+            }
+
+            foreach ($validation['matched_facts'] ?? [] as $fact) {
+                $sectionValidations[$sectionIndex]['matched_facts'][] = $fact;
+            }
+        }
+
+        // Determine section-level and website-level statuses.
+        $sectionResults = [];
+        $allSectionsSupported = true;
+
+        foreach ($sections as $index => &$section) {
+            $claims = $sectionValidations[$index]['claims'];
+
+            $sectionStatus = (
+                !empty($claims) &&
+                collect($claims)->every(
+                    fn (array $claim) => ($claim['status'] ?? null) === 'supported'
+                )
+            ) ? 'supported' : 'needs_review';
+
+            $sectionValidation = [
+                'status' => $sectionStatus,
+                'claims' => $claims,
+                'matched_facts' => array_values(
+                    array_unique(
+                        $sectionValidations[$index]['matched_facts'],
+                        SORT_REGULAR
+                    )
+                ),
+            ];
+
+            $section['validation'] = $sectionValidation;
+
+            if ($sectionStatus !== 'supported') {
+                $allSectionsSupported = false;
+            }
+
+            $sectionResults[] = [
+                'section_key' => $section['section_key'],
+                'section_name' => $section['section_name'],
+                'status' => $sectionStatus,
+                'claims' => $sectionValidation['claims'],
+                'matched_facts' => $sectionValidation['matched_facts'],
+            ];
+        }
+
+        unset($section);
+
+        return [
+            'status' => (
+                $allSectionsSupported &&
+                !empty($sectionResults)
+            ) ? 'supported' : 'needs_review',
+            'sections' => $sectionResults,
+        ];
+    }
+
+    /**
      * Generate and validate structured website content.
      */
     public function generateWebsite(Business $business): array
@@ -332,27 +708,44 @@ PROMPT;
             );
         }
 
+        // Run factual validation only after structural validation.
+        $result['validation'] = $this->validateGeneratedSections(
+            $result['sections'],
+            $facts
+        );
+
         return $result;
     }
 
     /**
      * Save a generated website and its individual sections.
+     *
+     * A generation containing unsupported claims is saved
+     * as needs_review and cannot pass the existing preview
+     * controller's completed-status check.
      */
     public function saveGeneration(
         Business $business,
         array $result
     ): WebsiteGeneration {
         return DB::transaction(function () use ($business, $result) {
-
             $version = (
                 $business->websiteGenerations()->max('version') ?? 0
             ) + 1;
 
             $now = now();
 
+            $validationStatus = (
+                $result['validation']['status'] ?? 'needs_review'
+            );
+
+            $generationStatus = (
+                $validationStatus === 'supported'
+            ) ? 'completed' : 'needs_review';
+
             $generation = $business->websiteGenerations()->create([
                 'version' => $version,
-                'status' => 'completed',
+                'status' => $generationStatus,
                 'generation_prompt' => $this->buildGenerationPrompt(
                     $this->getVerifiedBusinessFacts($business)
                 ),
@@ -363,13 +756,19 @@ PROMPT;
             ]);
 
             foreach ($result['sections'] as $section) {
+                $sectionStatus = (
+                    $section['validation']['status'] ?? 'needs_review'
+                ) === 'supported'
+                    ? 'generated'
+                    : 'needs_review';
+
                 $generation->sections()->create([
                     'section_key' => $section['section_key'],
                     'section_name' => $section['section_name'],
                     'position' => $section['position'],
                     'content_data' => $section['content'],
                     'html_content' => null,
-                    'status' => 'generated',
+                    'status' => $sectionStatus,
                     'is_visible' => true,
                 ]);
             }
