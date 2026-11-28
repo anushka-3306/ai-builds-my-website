@@ -8,9 +8,43 @@ use Illuminate\Http\Request;
 use App\Services\SourceTextExtractor;
 use Illuminate\Support\Facades\Storage;
 use Throwable;
+use App\Models\ExtractedFact;
+use App\Services\BusinessFactExtractionService;
+use Illuminate\Support\Facades\Log;
 
 class BusinessSourceController extends Controller
 {
+
+/**
+ * List sources belonging to a business owned by the authenticated user.
+ */
+public function index(Request $request, int $businessId)
+{
+    $business = $request->user()
+        ->businesses()
+        ->findOrFail($businessId);
+
+    $sources = $business->sources()
+        ->latest()
+        ->get([
+            'id',
+            'business_id',
+            'source_type',
+            'source_name',
+            'source_url',
+            'mime_type',
+            'processing_status',
+            'error_message',
+            'created_at',
+            'updated_at',
+        ]);
+
+    return response()->json([
+        'message' => 'Business sources retrieved successfully.',
+        'sources' => $sources,
+    ], 200);
+}
+
     /**
      * Add a website URL as a business source.
      */
@@ -129,4 +163,60 @@ public function extractText(
         ], 422);
     }
 }
+
+/**
+ * Extract structured business facts from an already processed source.
+ */
+public function extractFacts(
+    Request $request,
+    int $businessId,
+    int $sourceId,
+    BusinessFactExtractionService $extractor
+) {
+    $business = $request->user()
+        ->businesses()
+        ->findOrFail($businessId);
+
+    $source = $business->sources()->findOrFail($sourceId);
+
+    if (empty($source->extracted_text)) {
+        return response()->json([
+            'message' => 'Extract text from this source before extracting business facts.',
+        ], 422);
+    }
+
+    $existingFacts = ExtractedFact::where(
+        'business_source_id',
+        $source->id
+    )->exists();
+
+    if ($existingFacts) {
+        return response()->json([
+            'message' => 'Facts have already been extracted from this source. Review the existing facts instead of extracting again.',
+        ], 409);
+    }
+
+    try {
+        $result = $extractor->extract($business, $source);
+
+        return response()->json([
+            'message' => 'Business facts extracted successfully.',
+            'facts_saved' => $result['facts_saved'],
+            'facts' => $result['facts'],
+            'missing_information' => $result['missing_information'],
+        ], 200);
+
+    } catch (\Throwable $exception) {
+        Log::warning('Business fact extraction failed.', [
+            'business_id' => $business->id,
+            'source_id' => $source->id,
+            'error' => $exception->getMessage(),
+        ]);
+
+        return response()->json([
+            'message' => 'AI fact extraction failed. Please check your Gemini API configuration or quota and try again.',
+        ], 422);
+    }
+}
+
 }

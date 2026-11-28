@@ -34,10 +34,12 @@ class BusinessController extends Controller
     /**
  * List all businesses belonging to the authenticated user.
  */
+
 public function index(Request $request)
 {
     $businesses = $request->user()
         ->businesses()
+        ->withCount('sources')
         ->latest()
         ->get();
 
@@ -46,6 +48,7 @@ public function index(Request $request)
         'businesses' => $businesses,
     ], 200);
 }
+
 /**
  * Show a specific business belonging to the authenticated user.
  */

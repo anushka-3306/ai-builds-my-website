@@ -49,4 +49,15 @@ Route::get(
     '/businesses/{businessId}/generations/{generationId}/preview',
     [\App\Http\Controllers\Api\WebsitePreviewController::class, 'show']
 );
+
+Route::get(
+    '/businesses/{businessId}/sources',
+    [BusinessSourceController::class, 'index']
+);
+
+Route::post(
+    '/businesses/{businessId}/sources/{sourceId}/extract-facts',
+    [BusinessSourceController::class, 'extractFacts']
+);
+
 });
