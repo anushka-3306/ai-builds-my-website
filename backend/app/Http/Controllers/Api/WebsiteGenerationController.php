@@ -54,7 +54,7 @@ class WebsiteGenerationController extends Controller
                     'design_config' => $generation->design_config,
                     'preview_available' => (
                         $generation->status === 'completed' &&
-                        !empty($generation->generated_html)
+                        ! empty($generation->generated_html)
                     ),
                     'sections' => $generation->sections->map(
                         function ($section) {
@@ -64,6 +64,7 @@ class WebsiteGenerationController extends Controller
                                 'section_name' => $section->section_name,
                                 'position' => $section->position,
                                 'content_data' => $section->content_data,
+                                'validation_data' => $section->validation_data,
                                 'status' => $section->status,
                                 'is_visible' => $section->is_visible,
                             ];

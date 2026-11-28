@@ -7,6 +7,7 @@ use App\Http\Controllers\Api\BusinessController;
 use App\Http\Controllers\Api\BusinessSourceController;
 use App\Http\Controllers\FactReviewController;
 use App\Http\Controllers\Api\WebsiteGenerationController;
+use App\Http\Controllers\Api\WebsiteHistoryController;
 
 // Public authentication routes
 Route::post('/register', [AuthController::class, 'register']);
@@ -63,5 +64,9 @@ Route::post(
 Route::post(
     '/businesses/{businessId}/generate',
     [WebsiteGenerationController::class, 'store']
+);
+Route::get(
+    '/businesses/{businessId}/generations',
+    [WebsiteHistoryController::class, 'index']
 );
 });

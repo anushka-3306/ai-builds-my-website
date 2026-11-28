@@ -126,4 +126,68 @@ class WebsiteContentValidatorTest extends TestCase
                 && str_contains($prompt, $texts[2]);
         });
     }
+    public function test_non_factual_promotional_language_does_not_require_verified_facts(): void
+{
+    $facts = [
+        [
+            'fact_key' => 'business_name',
+            'fact_value' => 'Bloom & Brew',
+            'source_name' => 'Demo PDF',
+        ],
+        [
+            'fact_key' => 'business_city',
+            'fact_value' => 'Mumbai, Maharashtra, India',
+            'source_name' => 'Demo PDF',
+        ],
+    ];
+
+    Http::fake([
+        'generativelanguage.googleapis.com/*' => Http::response([
+            'candidates' => [
+                [
+                    'content' => [
+                        'parts' => [
+                            [
+                                'text' => json_encode([
+                                    'results' => [
+                                        [
+                                            'claim' => 'Visit Bloom & Brew.',
+                                            'status' => 'non_factual',
+                                            'matched_facts' => [],
+                                            'unsupported_details' => [],
+                                            'reason' => 'Purely navigational call to action.',
+                                        ],
+                                        [
+                                            'claim' => 'Visit our cafe at 123 MG Road.',
+                                            'status' => 'unsupported',
+                                            'matched_facts' => [],
+                                            'unsupported_details' => [
+                                                '123 MG Road',
+                                            ],
+                                            'reason' => 'The address is not verified.',
+                                        ],
+                                    ],
+                                ]),
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+        ], 200),
+    ]);
+
+    $validator = app(WebsiteContentValidator::class);
+
+    $results = $validator->validateTexts([
+        'Visit Bloom & Brew.',
+        'Visit our cafe at 123 MG Road.',
+    ], $facts);
+
+    $this->assertSame('supported', $results[0]['status']);
+    $this->assertSame('non_factual', $results[0]['claims'][0]['status']);
+    $this->assertEmpty($results[0]['claims'][0]['matched_facts']);
+
+    $this->assertSame('needs_review', $results[1]['status']);
+    $this->assertSame('needs_review', $results[1]['claims'][0]['status']);
+}
 }

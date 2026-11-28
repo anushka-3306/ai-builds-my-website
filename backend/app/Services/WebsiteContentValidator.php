@@ -309,16 +309,24 @@ class WebsiteContentValidator
                         'reason' => 'No semantic verification result was returned.',
                     ];
 
-                $claimSupported = (
-                    ($semanticResult['status'] ?? null) === 'supported'
-                    && !empty($semanticResult['matched_facts'])
-                    && empty($semanticResult['unsupported_details'])
-                );
+              $semanticStatus = $semanticResult['status'] ?? 'uncertain';
+
+$claimSupported = (
+    $semanticStatus === 'supported'
+    && !empty($semanticResult['matched_facts'])
+    && empty($semanticResult['unsupported_details'])
+);
+
+$claimNonFactual = (
+    $semanticStatus === 'non_factual'
+    && empty($semanticResult['matched_facts'])
+    && empty($semanticResult['unsupported_details'])
+);
 
                 $results[$textIndex]['claims'][$claimIndex]['status'] =
-                    $claimSupported
-                        ? 'supported'
-                        : 'needs_review';
+    $claimSupported
+        ? 'supported'
+        : ($claimNonFactual ? 'non_factual' : 'needs_review');
 
                 $results[$textIndex]['claims'][$claimIndex]['validation_method'] =
                     'semantic';
@@ -333,9 +341,9 @@ class WebsiteContentValidator
                 }
 
                 $results[$textIndex]['claims'][$claimIndex]['unmatched_content'] =
-                    $claimSupported
-                        ? ''
-                        : $results[$textIndex]['claims'][$claimIndex]['unmatched_content'];
+    ($claimSupported || $claimNonFactual)
+        ? ''
+        : $results[$textIndex]['claims'][$claimIndex]['unmatched_content'];
 
                 $results[$textIndex]['claims'][$claimIndex]['semantic_verification'] =
                     $semanticResult;
@@ -361,7 +369,11 @@ class WebsiteContentValidator
                 !empty($claimResults)
                 && collect($claimResults)->every(
                     fn (array $claim) =>
-                        $claim['status'] === 'supported'
+                        in_array(
+    $claim['status'],
+    ['supported', 'non_factual'],
+    true
+)
                 )
             );
 

@@ -14,12 +14,14 @@ class WebsiteSection extends Model
         'position',
         'html_content',
         'content_data',
+        'validation_data',
         'status',
         'is_visible',
     ];
 
     protected $casts = [
         'content_data' => 'array',
+        'validation_data' => 'array',
         'is_visible' => 'boolean',
     ];
 

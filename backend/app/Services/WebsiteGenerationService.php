@@ -557,11 +557,15 @@ PROMPT;
             $claims = $sectionValidations[$index]['claims'];
 
             $sectionStatus = (
-                !empty($claims) &&
-                collect($claims)->every(
-                    fn (array $claim) => ($claim['status'] ?? null) === 'supported'
-                )
-            ) ? 'supported' : 'needs_review';
+    !empty($claims) &&
+    collect($claims)->every(
+        fn (array $claim) => in_array(
+            $claim['status'] ?? null,
+            ['supported', 'non_factual'],
+            true
+        )
+    )
+) ? 'supported' : 'needs_review';
 
             $sectionValidation = [
                 'status' => $sectionStatus,
@@ -762,15 +766,16 @@ PROMPT;
                     ? 'generated'
                     : 'needs_review';
 
-                $generation->sections()->create([
-                    'section_key' => $section['section_key'],
-                    'section_name' => $section['section_name'],
-                    'position' => $section['position'],
-                    'content_data' => $section['content'],
-                    'html_content' => null,
-                    'status' => $sectionStatus,
-                    'is_visible' => true,
-                ]);
+               $generation->sections()->create([
+    'section_key' => $section['section_key'],
+    'section_name' => $section['section_name'],
+    'position' => $section['position'],
+    'content_data' => $section['content'],
+    'validation_data' => $section['validation'] ?? null,
+    'html_content' => null,
+    'status' => $sectionStatus,
+    'is_visible' => true,
+]);
             }
 
             return $generation->load('sections');

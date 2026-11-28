@@ -32,6 +32,15 @@ const fileInput = ref(null)
 const urlInput = ref('')
 const activeTab = ref('sources')
 
+// Website generation
+const generatingWebsite = ref(false)
+const generation = ref(null)
+const generationError = ref('')
+const previewHtml = ref('')
+const loadingPreview = ref(false)
+const generations = ref([])
+const loadingHistory = ref(false)
+
 const pendingFacts = computed(() =>
   facts.value.filter(fact => fact.verification_status === 'pending')
 )
@@ -65,6 +74,41 @@ async function loadWorkspace() {
     loading.value = false
   }
 }
+async function loadGenerationHistory() {
+  loadingHistory.value = true
+
+  try {
+    const { data } = await api.get(
+      `/businesses/${businessId}/generations`
+    )
+
+    generations.value = data.generations || []
+
+    // Show the latest saved version when opening the workspace.
+    if (!generation.value && generations.value.length) {
+      await selectGeneration(generations.value[0])
+    }
+  } catch (err) {
+    console.error('Could not load generation history:', err)
+  } finally {
+    loadingHistory.value = false
+  }
+}
+
+async function selectGeneration(item) {
+  generationError.value = ''
+  previewHtml.value = ''
+
+  generation.value = {
+    ...item,
+    preview_available: item.preview_available,
+  }
+
+  if (item.preview_available) {
+    await loadWebsitePreview(item.id)
+  }
+}
+
 
 function chooseFile(event) {
   actionError.value = ''
@@ -259,8 +303,94 @@ function formatDate(date) {
   if (!date) return ''
   return new Date(date).toLocaleDateString()
 }
+function claimStatusLabel(status) {
+  return {
+    supported: 'Verified',
+    non_factual: 'Non-factual',
+    needs_review: 'Needs review',
+    unsupported: 'Unsupported',
+    uncertain: 'Uncertain',
+  }[status] || 'Needs review'
+}
 
-onMounted(loadWorkspace)
+function claimStatusClass(status) {
+  return {
+    supported: 'claim-supported',
+    non_factual: 'claim-non-factual',
+    needs_review: 'claim-review',
+    unsupported: 'claim-review',
+    uncertain: 'claim-review',
+  }[status] || 'claim-review'
+}
+
+function claimReason(claim) {
+  return claim.semantic_verification?.reason
+    || claim.reason
+    || (
+      claim.status === 'supported'
+        ? 'This claim matches verified business information.'
+        : 'This claim requires additional factual verification.'
+    )
+}
+
+function sectionClaimCount(section) {
+  return section.validation_data?.claims?.length || 0
+}
+
+async function generateWebsite() {
+  generatingWebsite.value = true
+  generationError.value = ''
+  success.value = ''
+  previewHtml.value = ''
+  generation.value = null
+
+  try {
+    const { data } = await api.post(
+      `/businesses/${businessId}/generate`
+    )
+
+    generation.value = data.generation
+
+    if (data.generation.preview_available) {
+      await loadWebsitePreview(data.generation.id)
+      success.value = 'Your website has been generated successfully.'
+    } else {
+      success.value =
+        'Website generated, but some content requires factual review.'
+    }
+  } catch (err) {
+    generationError.value =
+      err.response?.data?.message ||
+      'Website generation failed. Please try again.'
+  } finally {
+    generatingWebsite.value = false
+  }
+}
+
+async function loadWebsitePreview(generationId) {
+  loadingPreview.value = true
+  generationError.value = ''
+
+  try {
+    const { data } = await api.get(
+      `/businesses/${businessId}/generations/${generationId}/preview`,
+      { responseType: 'text' }
+    )
+
+    previewHtml.value = data
+  } catch (err) {
+    generationError.value =
+      err.response?.data?.message ||
+      'Could not load the website preview.'
+  } finally {
+    loadingPreview.value = false
+  }
+}
+
+onMounted(async () => {
+  await loadWorkspace()
+  await loadGenerationHistory()
+})
 </script>
 
 <template>
@@ -285,17 +415,34 @@ onMounted(loadWorkspace)
 
       <template v-else-if="business">
         <div class="detail-heading">
-          <div class="detail-heading-main">
-            <div class="eyebrow"><Sparkles :size="14" /> BUSINESS WORKSPACE</div>
-            <h1>{{ business.name }}<span>.</span></h1>
-            <p>Manage your business information, source materials and verified facts.</p>
-          </div>
+  <div class="detail-heading-main">
+    <div class="eyebrow">
+      <Sparkles :size="14" /> BUSINESS WORKSPACE
+    </div>
+    <h1>{{ business.name }}<span>.</span></h1>
+    <p>Manage your business information, source materials and verified facts.</p>
+  </div>
 
-          <div class="detail-status">
-            {{ business.status || 'Draft' }}
-          </div>
-        </div>
+  <div class="heading-actions">
+    <div class="detail-status">
+      {{ business.status || 'Draft' }}
+    </div>
 
+    <button
+      class="generate-button"
+      :disabled="generatingWebsite || summary.verified === 0"
+      @click="generateWebsite"
+    >
+      <LoaderCircle
+        v-if="generatingWebsite"
+        class="spin"
+        :size="16"
+      />
+      <Sparkles v-else :size="16" />
+      {{ generatingWebsite ? 'Generating...' : 'Generate website' }}
+    </button>
+  </div>
+</div>
         <section class="business-overview">
           <div class="overview-icon"><Building2 :size="23" /></div>
           <div class="overview-content">
@@ -312,6 +459,244 @@ onMounted(loadWorkspace)
           <AlertCircle :size="17" /> {{ actionError }}
         </div>
 
+        <!-- Website version history -->
+<section class="history-panel">
+  <div class="history-heading">
+    <div>
+      <div class="eyebrow">YOUR WORKSPACE HISTORY</div>
+      <h2>Website versions</h2>
+      <p>Explore previous generations and their validation results.</p>
+    </div>
+
+    <button
+      class="refresh-button"
+      :disabled="loadingHistory"
+      @click="loadGenerationHistory"
+    >
+      <RefreshCw :size="14" />
+      Refresh history
+    </button>
+  </div>
+
+  <div v-if="loadingHistory" class="history-loading">
+    <LoaderCircle class="spin" :size="18" />
+    Loading versions...
+  </div>
+
+  <div
+    v-else-if="generations.length"
+    class="history-list"
+  >
+    <button
+      v-for="item in generations"
+      :key="item.id"
+      class="history-item"
+      :class="{ selected: generation?.id === item.id }"
+      @click="selectGeneration(item)"
+    >
+      <div class="history-item-main">
+        <div class="history-version">
+          <strong>Version {{ item.version }}</strong>
+          <span v-if="item.version === generations[0]?.version">
+            Latest
+          </span>
+          <span v-if="generation?.id === item.id">
+            Selected
+          </span>
+        </div>
+
+        <small>
+          {{ formatDate(item.created_at) }}
+          · {{ item.sections?.length || 0 }} sections
+        </small>
+      </div>
+
+      <div class="history-item-status">
+        <span
+          class="history-status"
+          :class="item.status"
+        >
+          {{ item.status === 'completed' ? 'Completed' : 'Needs review' }}
+        </span>
+
+        <span class="history-preview-label">
+          {{ item.preview_available ? 'Preview available' : 'No preview' }}
+        </span>
+      </div>
+    </button>
+  </div>
+
+  <div v-else class="history-empty">
+    No website versions generated yet.
+  </div>
+</section>
+<!-- Website generation result -->
+<section v-if="generation" class="generation-panel">
+  <div class="generation-heading">
+    <div>
+      <div class="eyebrow">YOUR GENERATED WEBSITE</div>
+      <h2>Website version {{ generation.version }}</h2>
+      <p>Review the generated sections and preview your website.</p>
+    </div>
+
+    <span
+      class="generation-status"
+      :class="generation.status"
+    >
+      {{ generation.status === 'completed'
+        ? 'Ready to preview'
+        : 'Needs factual review' }}
+    </span>
+  </div>
+
+  <div class="generated-sections">
+  <article
+    v-for="section in generation.sections"
+    :key="section.id"
+    class="generated-section"
+  >
+    <div class="generated-section-top">
+      <div>
+        <strong>{{ section.section_name }}</strong>
+        <small>{{ section.section_key }}</small>
+      </div>
+
+      <span
+        class="section-status"
+        :class="section.status"
+      >
+        {{ section.status === 'rendered' ? 'Rendered' : 'Needs review' }}
+      </span>
+    </div>
+
+    <div class="section-review-summary">
+      {{ sectionClaimCount(section) }} claims analysed
+    </div>
+
+    <details
+      v-if="section.validation_data?.claims?.length"
+      class="claim-details"
+    >
+      <summary>
+        <ShieldCheck :size="14" />
+        Review factual claims
+      </summary>
+
+      <div class="claim-list">
+        <article
+          v-for="(claim, index) in section.validation_data.claims"
+          :key="index"
+          class="claim-card"
+        >
+          <div class="claim-topline">
+            <p>{{ claim.claim }}</p>
+
+            <span
+              class="claim-badge"
+              :class="claimStatusClass(claim.status)"
+            >
+              {{ claimStatusLabel(claim.status) }}
+            </span>
+          </div>
+
+          <p class="claim-reason">
+            {{ claimReason(claim) }}
+          </p>
+
+          <div
+            v-if="claim.matched_facts?.length"
+            class="claim-evidence"
+          >
+            <strong>
+              <CheckCircle2 :size="13" />
+              Supporting verified facts
+            </strong>
+
+            <div
+              v-for="(fact, factIndex) in claim.matched_facts"
+              :key="factIndex"
+              class="evidence-item"
+            >
+              <span>{{ fact.fact_key?.replaceAll('_', ' ') }}</span>
+              <p>{{ fact.fact_value }}</p>
+              <small v-if="fact.source_name">
+                Source: {{ fact.source_name }}
+              </small>
+            </div>
+          </div>
+
+          <div
+            v-if="claim.semantic_verification?.unsupported_details?.length"
+            class="unsupported-details"
+          >
+            <strong>Details requiring verification</strong>
+            <ul>
+              <li
+                v-for="(detail, detailIndex) in claim.semantic_verification.unsupported_details"
+                :key="detailIndex"
+              >
+                {{ detail }}
+              </li>
+            </ul>
+          </div>
+        </article>
+      </div>
+    </details>
+
+    <div
+      v-else
+      class="no-claims"
+    >
+      Claim-level validation details are unavailable.
+    </div>
+  </article>
+</div>
+
+  <div
+    v-if="generation.status === 'needs_review'"
+    class="generation-warning"
+  >
+    <AlertCircle :size="17" />
+    Some generated claims could not be supported by verified facts.
+    Review your source material and facts before generating again.
+  </div>
+
+  <div v-if="generation.preview_available" class="preview-container">
+    <div class="preview-heading">
+      <div>
+        <strong>Website preview</strong>
+        <span>Rendered from your generated website.</span>
+      </div>
+
+      <button
+        class="refresh-button"
+        :disabled="loadingPreview"
+        @click="loadWebsitePreview(generation.id)"
+      >
+        <RefreshCw :size="14" />
+        Refresh preview
+      </button>
+    </div>
+
+    <div v-if="loadingPreview" class="preview-loading">
+      <LoaderCircle class="spin" :size="22" />
+      Loading website preview...
+    </div>
+
+    <iframe
+      v-else-if="previewHtml"
+      class="website-preview"
+      :srcdoc="previewHtml"
+      title="Generated business website preview"
+      sandbox="allow-scripts allow-forms"
+    />
+  </div>
+</section>
+
+<div v-if="generationError" class="notice notice-error">
+  <AlertCircle :size="17" />
+  {{ generationError }}
+</div>
         <div class="review-summary">
           <div class="review-stat">
             <strong>{{ summary.total }}</strong>
@@ -656,5 +1041,484 @@ onMounted(loadWorkspace)
   padding-left: 20px;
   font-size: 11px;
   line-height: 1.8;
+}
+.heading-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.generate-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 11px 16px;
+  border: 0;
+  border-radius: 8px;
+  background: #7955e8;
+  color: white;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.generate-button:hover {
+  background: #6843d5;
+}
+
+.generate-button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.generation-panel {
+  margin: 20px 0 25px;
+  padding: 20px;
+  background: white;
+  border: 1px solid #eeeaf5;
+  border-radius: 12px;
+}
+
+.generation-heading,
+.preview-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 15px;
+}
+
+.generation-heading h2 {
+  margin: 5px 0;
+  color: #29243a;
+  font-size: 18px;
+}
+
+.generation-heading p,
+.preview-heading span {
+  color: #898398;
+  font-size: 11px;
+}
+
+.generation-status {
+  padding: 7px 11px;
+  border-radius: 20px;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.generation-status.completed {
+  background: #eaf8f1;
+  color: #16865d;
+}
+
+.generation-status.needs_review {
+  background: #fff4e5;
+  color: #a66d17;
+}
+
+.generated-sections {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 18px 0;
+}
+
+.generated-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 13px;
+  border: 1px solid #eeeaf5;
+  border-radius: 8px;
+}
+
+.generated-section strong,
+.generated-section small {
+  display: block;
+}
+
+.generated-section strong {
+  color: #302a41;
+  font-size: 12px;
+}
+
+.generated-section small,
+.generated-section span {
+  color: #898398;
+  font-size: 10px;
+}
+
+.generation-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px;
+  background: #fffaf0;
+  border-radius: 8px;
+  color: #8d6724;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.preview-container {
+  margin-top: 20px;
+  border-top: 1px solid #eeeaf5;
+  padding-top: 18px;
+}
+
+.preview-heading strong {
+  display: block;
+  color: #302a41;
+  font-size: 13px;
+}
+
+.preview-heading span {
+  display: block;
+  margin-top: 4px;
+}
+
+.preview-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 250px;
+  color: #898398;
+  font-size: 12px;
+}
+
+.website-preview {
+  display: block;
+  width: 100%;
+  height: 650px;
+  margin-top: 15px;
+  border: 1px solid #e9e5f0;
+  border-radius: 9px;
+  background: white;
+}
+
+@media (max-width: 700px) {
+  .heading-actions {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .generated-sections {
+    grid-template-columns: 1fr;
+  }
+
+  .generation-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .website-preview {
+    height: 480px;
+  }
+}
+.generated-section {
+  min-width: 0;
+}
+
+.generated-section-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.section-status,
+.claim-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 8px;
+  border-radius: 20px;
+  font-size: 9px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.section-status.rendered,
+.claim-supported {
+  background: #eaf8f1;
+  color: #16865d;
+}
+
+.section-status.needs_review,
+.claim-review {
+  background: #fff4e5;
+  color: #a66d17;
+}
+
+.claim-non-factual {
+  background: #f0edff;
+  color: #7050d0;
+}
+
+.section-review-summary {
+  margin-top: 10px;
+  color: #898398;
+  font-size: 10px;
+}
+
+.claim-details {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid #eeeaf5;
+}
+
+.claim-details summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #7050d0;
+  font-size: 10px;
+  font-weight: 650;
+  cursor: pointer;
+  list-style: none;
+}
+
+.claim-details summary::-webkit-details-marker {
+  display: none;
+}
+
+.claim-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin-top: 12px;
+}
+
+.claim-card {
+  padding: 12px;
+  border: 1px solid #eeeaf5;
+  border-radius: 8px;
+  background: #fcfbfe;
+}
+
+.claim-topline {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.claim-topline p {
+  margin: 0;
+  color: #302a41;
+  font-size: 11px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.claim-reason {
+  margin: 9px 0 0;
+  color: #898398;
+  font-size: 10px;
+  line-height: 1.6;
+}
+
+.claim-evidence {
+  margin-top: 11px;
+  padding: 10px;
+  border-radius: 7px;
+  background: #eff9f3;
+}
+
+.claim-evidence > strong {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #16865d;
+  font-size: 10px;
+  text-transform: none;
+}
+
+.evidence-item {
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px solid #dcefe4;
+}
+
+.evidence-item span {
+  color: #5e786a;
+  font-size: 9px;
+  text-transform: capitalize;
+}
+
+.evidence-item p {
+  margin: 4px 0;
+  color: #302a41;
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.evidence-item small {
+  color: #7c9386;
+  font-size: 9px;
+}
+
+.unsupported-details {
+  margin-top: 10px;
+  padding: 9px;
+  border-radius: 7px;
+  background: #fff4f4;
+  color: #ad4848;
+  font-size: 10px;
+}
+
+.unsupported-details ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  line-height: 1.7;
+}
+
+.no-claims {
+  margin-top: 10px;
+  color: #9991a5;
+  font-size: 10px;
+}
+.history-panel {
+  margin: 20px 0;
+  padding: 20px;
+  background: white;
+  border: 1px solid #eeeaf5;
+  border-radius: 12px;
+}
+
+.history-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 15px;
+  margin-bottom: 16px;
+}
+
+.history-heading h2 {
+  margin: 5px 0;
+  color: #29243a;
+  font-size: 18px;
+}
+
+.history-heading p {
+  margin: 0;
+  color: #898398;
+  font-size: 11px;
+}
+
+.history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.history-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 15px;
+  width: 100%;
+  padding: 14px;
+  border: 1px solid #eeeaf5;
+  border-radius: 9px;
+  background: white;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .15s, background .15s;
+}
+
+.history-item:hover,
+.history-item.selected {
+  border-color: #a991ed;
+  background: #faf8ff;
+}
+
+.history-item-main {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.history-version {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.history-version strong {
+  color: #302a41;
+  font-size: 12px;
+}
+
+.history-version span {
+  padding: 3px 7px;
+  border-radius: 12px;
+  background: #f0edff;
+  color: #7050d0;
+  font-size: 9px;
+}
+
+.history-item-main small {
+  color: #898398;
+  font-size: 10px;
+}
+
+.history-item-status {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.history-status {
+  padding: 5px 8px;
+  border-radius: 15px;
+  font-size: 9px;
+  font-weight: 650;
+}
+
+.history-status.completed {
+  background: #eaf8f1;
+  color: #16865d;
+}
+
+.history-status.needs_review {
+  background: #fff4e5;
+  color: #a66d17;
+}
+
+.history-preview-label {
+  color: #898398;
+  font-size: 9px;
+}
+
+.history-loading,
+.history-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  padding: 25px;
+  color: #898398;
+  font-size: 11px;
+}
+
+@media (max-width: 600px) {
+  .history-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .history-item {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .history-item-status {
+    align-items: flex-start;
+  }
 }
 </style>
