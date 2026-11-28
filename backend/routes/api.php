@@ -45,4 +45,8 @@ Route::patch(
     '/businesses/{businessId}/facts/{factId}',
     [FactReviewController::class, 'update']
 );
+Route::get(
+    '/businesses/{businessId}/generations/{generationId}/preview',
+    [\App\Http\Controllers\Api\WebsitePreviewController::class, 'show']
+);
 });
