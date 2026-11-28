@@ -4,6 +4,8 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\BusinessController;
+use App\Http\Controllers\Api\BusinessSourceController;
+use App\Http\Controllers\FactReviewController;
 
 // Public authentication routes
 Route::post('/register', [AuthController::class, 'register']);
@@ -25,4 +27,22 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::put('/businesses/{id}', [BusinessController::class, 'update']);
     Route::delete('/businesses/{id}', [BusinessController::class, 'destroy']);
 
+    // Business source management routes
+    Route::post('/businesses/{businessId}/sources/url', [BusinessSourceController::class, 'storeUrl']);
+    Route::post(
+    '/businesses/{businessId}/sources/file',
+    [BusinessSourceController::class, 'storeFile']
+);
+Route::post(
+    '/businesses/{businessId}/sources/{sourceId}/extract',
+    [BusinessSourceController::class, 'extractText']
+);
+Route::get(
+    '/businesses/{businessId}/facts',
+    [FactReviewController::class, 'index']
+);
+Route::patch(
+    '/businesses/{businessId}/facts/{factId}',
+    [FactReviewController::class, 'update']
+);
 });
