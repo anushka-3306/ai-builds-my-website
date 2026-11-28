@@ -6,6 +6,7 @@ use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\BusinessController;
 use App\Http\Controllers\Api\BusinessSourceController;
 use App\Http\Controllers\FactReviewController;
+use App\Http\Controllers\Api\WebsiteGenerationController;
 
 // Public authentication routes
 Route::post('/register', [AuthController::class, 'register']);
@@ -59,5 +60,8 @@ Route::post(
     '/businesses/{businessId}/sources/{sourceId}/extract-facts',
     [BusinessSourceController::class, 'extractFacts']
 );
-
+Route::post(
+    '/businesses/{businessId}/generate',
+    [WebsiteGenerationController::class, 'store']
+);
 });
