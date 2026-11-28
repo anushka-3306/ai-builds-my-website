@@ -486,10 +486,11 @@ PROMPT;
      * The validator's validateTexts() method must return one
      * result for each submitted text value, in the same order.
      */
-    private function validateGeneratedSections(
-        array &$sections,
-        array $facts
-    ): array {
+ private function validateGeneratedSections(
+    array &$sections,
+    array $facts,
+    bool $allowSemanticVerification = true
+): array {
         $trustedFacts = $this->prepareTrustedFacts($facts);
 
         $allTextEntries = [];
@@ -513,10 +514,11 @@ PROMPT;
         // One call for the complete website.
         // Exact matches and semantic verification will be
         // handled inside WebsiteContentValidator.
-        $validationResults = $this->contentValidator->validateTexts(
-            array_column($allTextEntries, 'text'),
-            $trustedFacts
-        );
+       $validationResults = $this->contentValidator->validateTexts(
+    array_column($allTextEntries, 'text'),
+    $trustedFacts,
+    $allowSemanticVerification
+);
 
         if (count($validationResults) !== count($allTextEntries)) {
             throw new RuntimeException(
@@ -603,7 +605,24 @@ PROMPT;
             'sections' => $sectionResults,
         ];
     }
+    /**
+ * Validate edited website sections without using AI.
+ *
+ * This method reuses the existing website-wide validation
+ * logic but disables semantic verification.
+ */
+public function validateEditedSections(
+    Business $business,
+    array &$sections
+): array {
+    $facts = $this->getVerifiedBusinessFacts($business);
 
+    return $this->validateGeneratedSections(
+        $sections,
+        $facts,
+        false
+    );
+}
     /**
      * Generate and validate structured website content.
      */

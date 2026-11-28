@@ -190,4 +190,52 @@ class WebsiteContentValidatorTest extends TestCase
     $this->assertSame('needs_review', $results[1]['status']);
     $this->assertSame('needs_review', $results[1]['claims'][0]['status']);
 }
+public function test_manual_validation_never_calls_gemini(): void
+{
+    $facts = [
+        [
+            'fact_key' => 'business_name',
+            'fact_value' => 'Bloom & Brew',
+            'source_name' => 'Demo PDF',
+        ],
+        [
+            'fact_key' => 'business_city',
+            'fact_value' => 'Mumbai, Maharashtra, India',
+            'source_name' => 'Demo PDF',
+        ],
+        [
+            'fact_key' => 'products',
+            'fact_value' => 'Specialty Coffee',
+            'source_name' => 'Demo PDF',
+        ],
+    ];
+
+    Http::preventStrayRequests();
+
+    $validator = app(WebsiteContentValidator::class);
+
+    $results = $validator->validateTextsWithoutSemantic(
+        [
+            'Specialty Coffee.',
+            'We have won several awards.',
+        ],
+        $facts
+    );
+
+    $this->assertCount(2, $results);
+
+    // Exact evidence should be accepted.
+    $this->assertSame('supported', $results[0]['status']);
+
+    // Unsupported content must remain under review.
+    $this->assertSame('needs_review', $results[1]['status']);
+
+    $this->assertSame(
+        'needs_review',
+        $results[1]['claims'][0]['status']
+    );
+
+    // No HTTP request, including Gemini, should occur.
+    Http::assertNothingSent();
+}
 }

@@ -100,7 +100,21 @@ class WebsiteContentValidator
             'claims' => [],
         ];
     }
-
+    /**
+ * Validate text without making any AI or external API calls.
+ *
+ * Unmatched claims remain needs_review.
+ */
+public function validateTextsWithoutSemantic(
+    array $texts,
+    array $trustedFacts
+): array {
+    return $this->validateTexts(
+        $texts,
+        $trustedFacts,
+        false
+    );
+}
     /**
      * Validate multiple text values using a single semantic
      * verification request for all unresolved claims.
@@ -115,10 +129,11 @@ class WebsiteContentValidator
      * Returns one validation result for every input text,
      * preserving the original input order.
      */
-    public function validateTexts(
-        array $texts,
-        array $trustedFacts
-    ): array {
+public function validateTexts(
+    array $texts,
+    array $trustedFacts,
+    bool $allowSemanticVerification = true
+): array {
         $contextOnlyKeys = [
             'business_name',
             'business_category',
@@ -291,7 +306,10 @@ class WebsiteContentValidator
          * STAGE 2: One semantic verification request for
          * all unresolved claims across all input text values.
          */
-        if (!empty($pendingSemanticClaims)) {
+        if (
+    $allowSemanticVerification &&
+    !empty($pendingSemanticClaims)
+) {
             $semanticResults = $this->semanticVerifier->verifyClaims(
                 $pendingSemanticClaims,
                 $trustedFacts
