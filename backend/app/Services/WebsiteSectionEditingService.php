@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\AuditLog;
 use App\Models\Business;
 use App\Models\WebsiteGeneration;
 use App\Models\WebsiteSection;
@@ -39,15 +40,26 @@ class WebsiteSectionEditingService
 
         $sourceGeneration->loadMissing('sections');
 
+        $originalEditedContent = $sourceSection->content_data ?? [];
+        $updatedEditedContent = array_replace(
+            $originalEditedContent,
+            $contentData
+        );
+
+        $hasSubstantiveChanges = $this->hasSubstantiveChanges(
+            $originalEditedContent,
+            $updatedEditedContent
+        );
+
         $sections = $sourceGeneration->sections
             ->sortBy('position')
             ->values()
             ->map(function (WebsiteSection $section) use (
                 $sourceSection,
-                $contentData
+                $updatedEditedContent,
+                $hasSubstantiveChanges
             ) {
-                $originalContent = $section->content_data ?? [];
-                $content = $originalContent;
+                $content = $section->content_data ?? [];
 
                 $validation = $section->validation_data ?? [
                     'status' => 'needs_review',
@@ -60,21 +72,9 @@ class WebsiteSectionEditingService
                 );
 
                 if ($isOwnerEdited) {
-                    $content = array_replace(
-                        $originalContent,
-                        $contentData
-                    );
-
-                    // Headline and CTA-only changes do not alter
-                    // the substantive claims in the section.
-                    $hasSubstantiveChanges = $this->hasSubstantiveChanges(
-                        $originalContent,
-                        $content
-                    );
+                    $content = $updatedEditedContent;
 
                     if ($hasSubstantiveChanges) {
-                        // The business owner supplied this content.
-                        // It is not independently source-verified.
                         $validation = [
                             'status' => 'owner_confirmed',
                             'validation_method' => 'business_owner_edit',
@@ -99,8 +99,6 @@ class WebsiteSectionEditingService
             })
             ->all();
 
-        // Supported and owner-confirmed sections are eligible
-        // for rendering. Sections needing review are not.
         $allSectionsApproved = collect($sections)->every(
             fn (array $section) => in_array(
                 $section['validation']['status'] ?? 'needs_review',
@@ -112,8 +110,12 @@ class WebsiteSectionEditingService
         return DB::transaction(function () use (
             $business,
             $sourceGeneration,
+            $sourceSection,
             $sections,
-            $allSectionsApproved
+            $allSectionsApproved,
+            $originalEditedContent,
+            $updatedEditedContent,
+            $hasSubstantiveChanges
         ) {
             Business::query()
                 ->whereKey($business->id)
@@ -174,8 +176,55 @@ class WebsiteSectionEditingService
                 );
             }
 
-            // Refresh the relationship from the current model instance.
-            // Avoid fresh(), which is problematic with mocked models.
+            // Locate the newly created copy of the edited section.
+            $newEditedSection = $generation->sections
+                ->firstWhere('section_key', $sourceSection->section_key);
+
+            if (!$newEditedSection) {
+                throw new RuntimeException(
+                    'The edited section could not be found in the new version.'
+                );
+            }
+
+            $validationData = $newEditedSection->validation_data ?? [];
+
+            // Record the manual edit and its provenance.
+            AuditLog::create([
+                'user_id' => $business->user_id,
+                'business_id' => $business->id,
+                'action' => 'website_section_edited',
+                'entity_type' => 'website_section',
+                'entity_id' => $newEditedSection->id,
+                'description' => (
+                    'Business owner edited website section "'
+                    . $sourceSection->section_name
+                    . '" and created website version '
+                    . $generation->version
+                    . '.'
+                ),
+                'metadata' => [
+                    'section_key' => $sourceSection->section_key,
+                    'source_section_id' => $sourceSection->id,
+                    'new_section_id' => $newEditedSection->id,
+                    'source_generation_id' => $sourceGeneration->id,
+                    'source_generation_version' => $sourceGeneration->version,
+                    'new_generation_id' => $generation->id,
+                    'new_generation_version' => $generation->version,
+                    'original_content' => $originalEditedContent,
+                    'updated_content' => $updatedEditedContent,
+                    'substantive_change' => $hasSubstantiveChanges,
+                    'validation_status' => $validationData['status'] ?? 'needs_review',
+                    'validation_method' => (
+                        $validationData['validation_method']
+                        ?? 'preserved_existing_validation'
+                    ),
+                    'provenance' => $hasSubstantiveChanges
+                        ? 'owner_confirmed'
+                        : 'existing_validation_preserved',
+                ],
+                'ip_address' => request()->ip(),
+            ]);
+
             return $generation;
         });
     }

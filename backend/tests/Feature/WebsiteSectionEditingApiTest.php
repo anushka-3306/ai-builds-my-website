@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\AuditLog;
 use App\Models\Business;
 use App\Models\User;
 use App\Models\WebsiteGeneration;
@@ -10,6 +11,7 @@ use App\Services\WebsiteGenerationService;
 use App\Services\WebsiteHtmlRenderer;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Mockery;
+use RuntimeException;
 use Tests\TestCase;
 
 class WebsiteSectionEditingApiTest extends TestCase
@@ -262,6 +264,42 @@ public function test_owner_edit_is_confirmed_and_rendered_without_source_verific
     $this->assertSame(
         'Original description.',
         $original->sections()->first()->content_data['description']
+    );
+
+    // Verify the audit trail for the owner edit.
+    $this->assertDatabaseHas('audit_logs', [
+        'user_id' => $user->id,
+        'business_id' => $business->id,
+        'action' => 'website_section_edited',
+        'entity_type' => 'website_section',
+        'entity_id' => $section->id,
+    ]);
+
+    $auditLog = AuditLog::where('entity_id', $section->id)
+        ->where('action', 'website_section_edited')
+        ->firstOrFail();
+
+    $this->assertSame(
+        'owner_confirmed',
+        $auditLog->metadata['provenance']
+    );
+
+    $this->assertSame(
+        'business_owner_edit',
+        $auditLog->metadata['validation_method']
+    );
+
+    $this->assertSame(1, $auditLog->metadata['source_generation_version']);
+    $this->assertSame(2, $auditLog->metadata['new_generation_version']);
+
+    $this->assertSame(
+        'Original description.',
+        $auditLog->metadata['original_content']['description']
+    );
+
+    $this->assertSame(
+        'We have won several awards.',
+        $auditLog->metadata['updated_content']['description']
     );
 }
 
@@ -536,5 +574,64 @@ public function test_owner_factual_edit_is_owner_confirmed_and_preserves_other_s
             ->content_data['description']
     );
 }
+
+
+    public function test_failed_rendering_rolls_back_generation_and_audit_log(): void
+    {
+        $user = User::factory()->create();
+        $business = $this->createBusiness($user);
+
+        $original = $this->createGeneration($business, 1);
+
+        $this->mockValidation('supported');
+
+        $renderer = Mockery::mock(WebsiteHtmlRenderer::class);
+        $renderer->shouldReceive('renderAndSave')
+            ->once()
+            ->andThrow(new RuntimeException('Simulated rendering failure.'));
+
+        $this->app->instance(WebsiteHtmlRenderer::class, $renderer);
+
+        $this->withoutExceptionHandling();
+
+        try {
+            $this->actingAs($user)->patchJson(
+                "/api/businesses/{$business->id}/generations/{$original->id}/sections/{$original->sections[0]->id}",
+                [
+                    'content_data' => [
+                        'description' => 'Updated description.',
+                    ],
+                ]
+            );
+
+            $this->fail('Expected rendering to fail.');
+        } catch (RuntimeException $exception) {
+            $this->assertSame(
+                'Simulated rendering failure.',
+                $exception->getMessage()
+            );
+        }
+
+        // The original generation must remain intact.
+        $this->assertDatabaseCount('website_generations', 1);
+
+        $this->assertDatabaseHas('website_generations', [
+            'id' => $original->id,
+            'version' => 1,
+            'status' => 'completed',
+        ]);
+
+        // No audit entry should survive a failed transaction.
+        $this->assertDatabaseMissing('audit_logs', [
+            'business_id' => $business->id,
+            'action' => 'website_section_edited',
+        ]);
+
+        // The original section content must remain unchanged.
+        $this->assertSame(
+            'Original description.',
+            $original->fresh()->sections()->first()->content_data['description']
+        );
+    }
 
 }
