@@ -92,7 +92,16 @@ const publicPublishedUrl = computed(() => {
 
   return `${baseUrl.replace(/\/$/, '')}/sites/${slug}`
 })
+const isCurrentGenerationPublished = computed(() =>
+  publishedWebsite.value?.status === 'published' &&
+  Number(publishedWebsite.value?.website_generation_id) ===
+    Number(generation.value?.id)
+)
 
+const hasAnotherVersionPublished = computed(() =>
+  publishedWebsite.value?.status === 'published' &&
+  !isCurrentGenerationPublished.value
+)
 const previewAddress = computed(() => {
   const live = publishedWebsite.value?.public_url
   if (live) return live.replace(/^https?:\/\//, '')
@@ -949,24 +958,39 @@ onMounted(async () => {
 
           <div class="control-grid">
             <!-- Publishing -->
-            <div class="publish-card" :class="{ live: publishedWebsite?.status === 'published' }">
-              <div class="publish-head">
-                <span class="publish-icon"><Globe :size="17" /></span>
-                <div>
-                  <div class="publish-title">
-                    <strong>{{ publishedWebsite?.status === 'published' ? 'Your website is live' : 'Publish your website' }}</strong>
-                    <span v-if="publishedWebsite?.status === 'published'" class="live-pill">
-                      <i class="pulse"></i> Live
-                    </span>
-                  </div>
-                  <p v-if="publishedWebsite?.status === 'published'">
-                    Your website is publicly accessible. Publishing another approved version updates this same link.
-                  </p>
-                  <p v-else>
-                    Make your approved website available to everyone with a shareable public link.
-                  </p>
-                </div>
-              </div>
+            <div class="publish-card" :class="{ live: isCurrentGenerationPublished }">
+<div class="publish-head">
+  <span class="publish-icon"><Globe :size="17" /></span>
+  <div>
+    <div class="publish-title">
+      <strong>
+        {{
+          isCurrentGenerationPublished
+            ? 'Your website is live'
+            : hasAnotherVersionPublished
+              ? 'Another version is currently live'
+              : 'Publish your website'
+        }}
+      </strong>
+
+      <span v-if="isCurrentGenerationPublished" class="live-pill">
+        <i class="pulse"></i> Live
+      </span>
+    </div>
+
+    <p v-if="isCurrentGenerationPublished">
+      This version is publicly accessible.
+    </p>
+
+    <p v-else-if="hasAnotherVersionPublished">
+      A different version is currently live. Publishing this approved version will update the same public link.
+    </p>
+
+    <p v-else>
+      Make your approved website available to everyone with a shareable public link.
+    </p>
+  </div>
+</div>
 
 <div v-if="publishedWebsite?.public_url" class="published-links">
   <!-- Local website -->
@@ -1004,7 +1028,7 @@ onMounted(async () => {
 
               <div class="publish-actions">
                 <button
-                  v-if="publishedWebsite?.status === 'published'"
+                  v-if="isCurrentGenerationPublished"
                   type="button"
                   class="btn btn-danger-soft"
                   :disabled="unpublishingWebsite || loadingPublication"

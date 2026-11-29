@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Business;
 use App\Models\PublishedWebsite;
 use App\Models\WebsiteGeneration;
+use App\Services\WebsiteHtmlRenderer;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -16,11 +17,12 @@ class WebsitePublishingController extends Controller
     /**
      * Publish an approved, rendered generation for the authenticated owner.
      */
-    public function publish(
-        Request $request,
-        int $businessId,
-        int $generationId
-    ) {
+public function publish(
+    Request $request,
+    int $businessId,
+    int $generationId,
+    WebsiteHtmlRenderer $renderer
+) {
         $business = $request->user()
             ->businesses()
             ->findOrFail($businessId);
@@ -29,7 +31,45 @@ class WebsitePublishingController extends Controller
             ->with('sections')
             ->findOrFail($generationId);
 
-        $this->ensurePublishable($generation);
+        // Never render or publish a generation that has not passed
+// factual validation at both generation and section level.
+if ($generation->status !== 'completed') {
+    throw ValidationException::withMessages([
+        'generation' => 'Only completed websites can be published.',
+    ]);
+}
+
+if ($generation->sections->isEmpty()) {
+    throw ValidationException::withMessages([
+        'generation' => 'This website has no sections to publish.',
+    ]);
+}
+
+$unapprovedSection = $generation->sections->first(function ($section) {
+    $validationStatus = data_get($section->validation_data, 'status');
+
+    return !in_array(
+        $validationStatus,
+        ['supported', 'owner_confirmed'],
+        true
+    ) || !in_array(
+        $section->status,
+        ['generated', 'rendered'],
+        true
+    );
+});
+
+if ($unapprovedSection) {
+    throw ValidationException::withMessages([
+        'generation' => 'Every website section must pass factual validation before publishing.',
+    ]);
+}
+
+// Convert approved generated sections into rendered sections.
+$generation = $renderer->renderAndSave($generation);
+
+// Run the final publishing checks.
+$this->ensurePublishable($generation);
 
         $publishedWebsite = DB::transaction(function () use ($business, $generation) {
             $website = PublishedWebsite::where('business_id', $business->id)
