@@ -11,6 +11,7 @@ use App\Http\Controllers\Api\WebsiteHistoryController;
 use App\Http\Controllers\WebsiteSectionEditingController;
 use App\Http\Controllers\Api\WebsitePreviewController;
 use App\Http\Controllers\Api\WebsitePublishingController;
+use App\Http\Controllers\Api\BusinessResearchController;
 
 // Public authentication routes
 Route::post('/register', [AuthController::class, 'register']);
@@ -37,6 +38,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/businesses/{businessId}/sources/file', [BusinessSourceController::class, 'storeFile']);
     Route::post('/businesses/{businessId}/sources/{sourceId}/extract', [BusinessSourceController::class, 'extractText']);
     Route::post('/businesses/{businessId}/sources/{sourceId}/extract-facts', [BusinessSourceController::class, 'extractFacts']);
+    Route::post('/businesses/{businessId}/sources/{sourceId}/extract-images', [BusinessSourceController::class, 'extractImages']);
 
     // Fact review
     Route::get('/businesses/{businessId}/facts', [FactReviewController::class, 'index']);
@@ -62,4 +64,9 @@ Route::middleware('auth:sanctum')->group(function () {
         '/businesses/{businessId}/publish',
         [WebsitePublishingController::class, 'unpublish']
     );
+    // AI-powered business web research
+Route::post(
+    '/businesses/{businessId}/research',
+    [BusinessResearchController::class, 'store']
+);
 });

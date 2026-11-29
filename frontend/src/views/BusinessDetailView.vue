@@ -21,6 +21,11 @@ const facts = ref([])
 const summary = ref({ total: 0, pending: 0, verified: 0, rejected: 0 })
 const missingInformation = ref([])
 const extractingFactsId = ref(null)
+// AI business web research
+const researchingBusiness = ref(false)
+const researchResults = ref([])
+const researchSources = ref([])
+const researchQueries = ref([])
 const loading = ref(true)
 const error = ref('')
 const actionError = ref('')
@@ -57,6 +62,7 @@ const regenerationSectionKey = ref('')
 const editingSectionId = ref(null)
 const editingContent = ref({})
 const savingSection = ref(false)
+const extractingImagesId = ref(null)
 const pendingFacts = computed(() =>
   facts.value.filter(fact => fact.verification_status === 'pending')
 )
@@ -74,6 +80,18 @@ const statCards = computed(() => [
   { key: 'verified', label: 'Verified', value: summary.value.verified, icon: ShieldCheck, tone: 'success' },
   { key: 'rejected', label: 'Rejected', value: summary.value.rejected, icon: XCircle, tone: 'error' }
 ])
+const localPublishedUrl = computed(() =>
+  publishedWebsite.value?.public_url || ''
+)
+
+const publicPublishedUrl = computed(() => {
+  const baseUrl = import.meta.env.VITE_PUBLIC_SITE_BASE_URL
+  const slug = publishedWebsite.value?.slug
+
+  if (!baseUrl || !slug) return ''
+
+  return `${baseUrl.replace(/\/$/, '')}/sites/${slug}`
+})
 
 const previewAddress = computed(() => {
   const live = publishedWebsite.value?.public_url
@@ -194,14 +212,12 @@ async function uploadFile() {
 
     const uploaded = data.source
     selectedFile.value = null
+
     if (fileInput.value) fileInput.value.value = ''
 
     success.value = 'Document uploaded successfully.'
 
-    if (uploaded.mime_type === 'application/pdf') {
-      await extractPdf(uploaded.id)
-    }
-
+    await extractDocument(uploaded.id)
     await loadWorkspace()
   } catch (err) {
     actionError.value =
@@ -210,6 +226,7 @@ async function uploadFile() {
     savingSource.value = false
   }
 }
+
 
 async function addUrl() {
   if (!urlInput.value.trim()) return
@@ -234,22 +251,25 @@ async function addUrl() {
   }
 }
 
-async function extractPdf(sourceId) {
+
+async function extractDocument(sourceId) {
   extractingId.value = sourceId
   actionError.value = ''
 
   try {
-    await api.post(
+    const { data } = await api.post(
       `/businesses/${businessId}/sources/${sourceId}/extract`
     )
-    success.value = 'PDF text extracted successfully.'
+
+    success.value = data.message || 'Document text extracted successfully.'
   } catch (err) {
     actionError.value =
-      err.response?.data?.message || 'PDF extraction failed.'
+      err.response?.data?.message || 'Document text extraction failed.'
   } finally {
     extractingId.value = null
   }
 }
+
 
 async function extractFacts(source) {
   extractingFactsId.value = source.id
@@ -273,6 +293,69 @@ async function extractFacts(source) {
       message || 'AI fact extraction failed. Please try again later.'
   } finally {
     extractingFactsId.value = null
+  }
+}
+
+async function extractBusinessImages(source) {
+  if (!source?.id) return
+
+  extractingImagesId.value = source.id
+  actionError.value = ''
+  success.value = ''
+
+  try {
+    const { data } = await api.post(
+      `/businesses/${businessId}/sources/${source.id}/extract-images`
+    )
+
+    success.value = data.message || 'Business images extracted successfully.'
+
+    await loadWorkspace()
+  } catch (error) {
+    actionError.value =
+      error.response?.data?.message ||
+      'Could not extract business images. Please try again.'
+  } finally {
+    extractingImagesId.value = null
+  }
+}
+
+async function researchBusiness() {
+  researchingBusiness.value = true
+  actionError.value = ''
+  success.value = ''
+  researchResults.value = []
+  researchSources.value = []
+  researchQueries.value = []
+
+  try {
+    const { data } = await api.post(
+      `/businesses/${businessId}/research`
+    )
+
+    researchResults.value = data.facts || []
+    researchSources.value = data.sources || []
+    researchQueries.value = data.search_queries || []
+
+    success.value = data.message ||
+      'Business web research completed successfully.'
+
+    await loadWorkspace()
+  } catch (err) {
+    actionError.value =
+      err.response?.data?.message ||
+      'Business web research failed. Please try again.'
+  } finally {
+    researchingBusiness.value = false
+  }
+}
+
+function isSafeExternalUrl(value) {
+  try {
+    const url = new URL(value)
+    return ['http:', 'https:'].includes(url.protocol)
+  } catch {
+    return false
   }
 }
 
@@ -577,11 +660,12 @@ async function unpublishWebsite() {
   }
 }
 
-async function copyPublicUrl() {
-  if (!publishedWebsite.value?.public_url) return
+async function copyUrl(url, type) {
+  if (!url) return
+
   try {
-    await navigator.clipboard.writeText(publishedWebsite.value.public_url)
-    success.value = 'Public website link copied.'
+    await navigator.clipboard.writeText(url)
+    success.value = `${type} website link copied.`
   } catch {
     generationError.value = 'Could not copy the link. Please copy it manually.'
   }
@@ -884,24 +968,39 @@ onMounted(async () => {
                 </div>
               </div>
 
-              <div v-if="publishedWebsite?.public_url" class="url-box">
-                <Link2 :size="14" />
-                <a :href="publishedWebsite.public_url" target="_blank" rel="noopener noreferrer">
-                  {{ publishedWebsite.public_url }}
-                </a>
-                <button type="button" class="url-copy" @click="copyPublicUrl">
-                  <Copy :size="13" /> Copy link
-                </button>
-                <a
-                  class="url-open"
-                  :href="publishedWebsite.public_url"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  aria-label="Open website in a new tab"
-                >
-                  <ExternalLink :size="14" />
-                </a>
-              </div>
+<div v-if="publishedWebsite?.public_url" class="published-links">
+  <!-- Local website -->
+  <div class="url-box">
+    <div class="url-label">LOCAL WEBSITE</div>
+    <Link2 :size="14" />
+    <a :href="localPublishedUrl" target="_blank" rel="noopener noreferrer">
+      {{ localPublishedUrl }}
+    </a>
+    <button
+      type="button"
+      class="url-copy"
+      @click="copyUrl(localPublishedUrl, 'Local')"
+    >
+      <Copy :size="13" /> Copy
+    </button>
+  </div>
+
+  <!-- Public website -->
+  <div v-if="publicPublishedUrl" class="url-box">
+    <div class="url-label">PUBLIC WEBSITE</div>
+    <Globe :size="14" />
+    <a :href="publicPublishedUrl" target="_blank" rel="noopener noreferrer">
+      {{ publicPublishedUrl }}
+    </a>
+    <button
+      type="button"
+      class="url-copy"
+      @click="copyUrl(publicPublishedUrl, 'Public')"
+    >
+      <Copy :size="13" /> Copy
+    </button>
+  </div>
+</div>
 
               <div class="publish-actions">
                 <button
@@ -1388,6 +1487,92 @@ onMounted(async () => {
               </div>
             </div>
 
+<!-- AI Business Web Research -->
+<div class="panel research-panel">
+  <div class="section-head">
+    <div>
+      <h2>Discover your business online</h2>
+      <p>
+        Research publicly available information about your business
+        using AI-powered web search.
+      </p>
+    </div>
+
+    <button
+      type="button"
+      class="btn btn-primary"
+      :disabled="researchingBusiness"
+      @click="researchBusiness"
+    >
+      <LoaderCircle
+        v-if="researchingBusiness"
+        class="spin"
+        :size="15"
+      />
+      <Sparkles v-else :size="15" />
+
+      {{ researchingBusiness ? 'Researching…' : 'Research Business with AI' }}
+    </button>
+  </div>
+
+  <div class="confirm-note">
+    <ShieldCheck :size="16" />
+    Web research findings are suggestions, not verified facts.
+    Review and confirm them before using them on your website.
+  </div>
+
+  <div v-if="researchQueries.length" class="research-queries">
+    <strong>Searches performed</strong>
+    <span v-for="query in researchQueries" :key="query">
+      {{ query }}
+    </span>
+  </div>
+
+  <div v-if="researchResults.length" class="research-results">
+    <div class="research-results-head">
+      <strong>Research findings</strong>
+      <span class="badge badge-warning">
+        {{ researchResults.length }} awaiting review
+      </span>
+    </div>
+
+    <article
+      v-for="fact in researchResults"
+      :key="fact.id"
+      class="research-fact"
+    >
+      <div class="fact-top">
+        <strong>{{ fact.fact_key.replaceAll('_', ' ') }}</strong>
+        <span class="classification fact-confirmation">
+          Needs confirmation
+        </span>
+      </div>
+
+      <p class="fact-value">{{ fact.fact_value }}</p>
+
+      <blockquote v-if="fact.evidence_excerpt">
+        {{ fact.evidence_excerpt }}
+      </blockquote>
+    </article>
+  </div>
+
+  <div v-if="researchSources.length" class="research-sources">
+    <strong>Web sources</strong>
+
+    <a
+      v-for="source in researchSources"
+      :key="source.url"
+      v-if="isSafeExternalUrl(source.url)"
+      :href="source.url"
+      target="_blank"
+      rel="noopener noreferrer"
+    >
+      <ExternalLink :size="13" />
+      {{ source.title || source.url }}
+    </a>
+  </div>
+</div>
+
             <TransitionGroup v-if="sources.length" name="list" tag="div" class="source-list">
               <article v-for="source in sources" :key="source.id" class="source">
                 <div class="source-icon">
@@ -1407,29 +1592,38 @@ onMounted(async () => {
                   {{ statusLabel(source.processing_status) }}
                 </span>
 
-                <button
-                  v-if="source.source_type === 'file' && source.mime_type === 'application/pdf' && source.processing_status !== 'completed'"
-                  type="button"
-                  class="btn btn-soft btn-sm"
-                  :disabled="extractingId === source.id"
-                  @click="extractPdf(source.id)"
-                >
-                  <LoaderCircle v-if="extractingId === source.id" class="spin" :size="14" />
-                  <FileSearch v-else :size="14" />
-                  Extract text
-                </button>
 
-                <button
-                  v-if="source.processing_status === 'completed' && (source.source_type === 'url' || (source.source_type === 'file' && source.mime_type === 'application/pdf'))"
-                  type="button"
-                  class="btn btn-accent btn-sm"
-                  :disabled="extractingFactsId === source.id"
-                  @click="extractFacts(source)"
-                >
-                  <LoaderCircle v-if="extractingFactsId === source.id" class="spin" :size="14" />
-                  <Sparkles v-else :size="14" />
-                  {{ extractingFactsId === source.id ? 'Analysing…' : 'Extract facts' }}
-                </button>
+<button
+  v-if="source.source_type === 'file' && source.processing_status !== 'completed'"
+  type="button"
+  class="btn btn-soft btn-sm"
+  :disabled="extractingId === source.id || source.processing_status === 'processing'"
+  @click="extractDocument(source.id)"
+>
+  <LoaderCircle v-if="extractingId === source.id" class="spin" :size="14" />
+  <FileSearch v-else :size="14" />
+  {{ extractingId === source.id ? 'Extracting…' : 'Extract text' }}
+</button>
+
+<button
+  v-if="source.processing_status === 'completed'"
+  type="button"
+  class="btn btn-accent btn-sm"
+  :disabled="extractingFactsId === source.id"
+  @click="extractFacts(source)"
+>
+  <LoaderCircle v-if="extractingFactsId === source.id" class="spin" :size="14" />
+  <Sparkles v-else :size="14" />
+  {{ extractingFactsId === source.id ? 'Analysing…' : 'Extract facts' }}
+</button>
+<button
+  v-if="source.source_type === 'url'"
+  class="btn btn-secondary"
+  :disabled="extractingImagesId === source.id"
+  @click="extractBusinessImages(source)"
+>
+  {{ extractingImagesId === source.id ? 'Extracting images...' : 'Extract Images' }}
+</button>
               </article>
             </TransitionGroup>
 
@@ -2040,5 +2234,63 @@ onMounted(async () => {
     scroll-behavior: auto !important;
   }
   .spin { animation: none !important; }
+}
+/* ---------- AI business research ---------- */
+.research-panel {
+  margin-bottom: 20px;
+}
+
+.research-panel .section-head {
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.research-results {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 20px;
+}
+
+.research-results-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.research-fact {
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.research-fact blockquote {
+  margin-top: 10px;
+}
+
+.research-queries,
+.research-sources {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 16px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.research-sources a {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  overflow-wrap: anywhere;
+  color: var(--primary);
+  text-decoration: none;
+}
+
+.research-sources a:hover {
+  text-decoration: underline;
 }
 </style>

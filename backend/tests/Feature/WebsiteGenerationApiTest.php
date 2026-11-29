@@ -109,7 +109,7 @@ class WebsiteGenerationApiTest extends TestCase
 
         $renderer = Mockery::mock(WebsiteHtmlRenderer::class);
 
-        $renderer->shouldReceive('renderPreviewAndSave')
+        $renderer->shouldReceive('renderAndSave')
             ->once()
             ->with(Mockery::on(
                 fn ($value) => $value->id === $generation->id

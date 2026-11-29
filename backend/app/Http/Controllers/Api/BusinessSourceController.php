@@ -96,49 +96,120 @@ class BusinessSourceController extends Controller
         ], 201);
     }
 
-    public function extractText(
-        Request $request,
-        int $businessId,
-        int $sourceId,
-        SourceTextExtractor $extractor
-    ) {
-        $business = $request->user()->businesses()->findOrFail($businessId);
-        $source = $business->sources()->findOrFail($sourceId);
 
-        if ($source->source_type !== 'file' || $source->mime_type !== 'application/pdf') {
-            return response()->json(['message' => 'This source is not a PDF file.'], 422);
-        }
+public function extractText(
+    Request $request,
+    int $businessId,
+    int $sourceId,
+    SourceTextExtractor $extractor
+) {
+    $business = $request->user()->businesses()->findOrFail($businessId);
+    $source = $business->sources()->findOrFail($sourceId);
 
-        try {
-            $source->update(['processing_status' => 'processing', 'error_message' => null]);
-            $filePath = Storage::disk('local')->path($source->file_path);
-            $text = $extractor->extractPdfText($filePath);
-
-            $source->update([
-                'extracted_text' => $text,
-                'processing_status' => 'completed',
-                'error_message' => null,
-            ]);
-
-            return response()->json([
-                'message' => 'PDF text extracted successfully.',
-                'source' => $source->fresh(),
-                'extracted_text' => $text,
-            ]);
-        } catch (Throwable $exception) {
-            Log::warning('PDF text extraction failed.', [
-                'business_id' => $business->id,
-                'source_id' => $source->id,
-                'error' => $exception->getMessage(),
-            ]);
-            $source->update([
-                'processing_status' => 'failed',
-                'error_message' => 'PDF text extraction failed.',
-            ]);
-
-            return response()->json(['message' => 'PDF text extraction failed.'], 422);
-        }
+    if ($source->source_type !== 'file' || empty($source->file_path)) {
+        return response()->json([
+            'message' => 'This source is not an uploaded document.',
+        ], 422);
     }
+
+    $extension = strtolower(
+        pathinfo($source->source_name, PATHINFO_EXTENSION)
+    );
+
+    if (!in_array($extension, ['pdf', 'txt', 'doc', 'docx'], true)) {
+        return response()->json([
+            'message' => 'Unsupported document format. Upload a PDF, TXT, DOC, or DOCX file.',
+        ], 422);
+    }
+
+    try {
+        $source->update([
+            'processing_status' => 'processing',
+            'error_message' => null,
+        ]);
+
+        $filePath = Storage::disk('local')->path($source->file_path);
+
+        $text = $extractor->extract($filePath, $extension);
+
+        $source->update([
+            'extracted_text' => $text,
+            'processing_status' => 'completed',
+            'error_message' => null,
+        ]);
+
+        return response()->json([
+            'message' => strtoupper($extension) . ' text extracted successfully.',
+            'source' => $source->fresh(),
+            'extracted_text' => $text,
+            'characters_extracted' => mb_strlen($text),
+        ]);
+    } catch (Throwable $exception) {
+        Log::warning('Document text extraction failed.', [
+            'business_id' => $business->id,
+            'source_id' => $source->id,
+            'format' => $extension,
+            'error' => $exception->getMessage(),
+        ]);
+
+        $source->update([
+            'processing_status' => 'failed',
+            'error_message' => 'Document text extraction failed.',
+        ]);
+
+        return response()->json([
+            'message' => 'Could not extract text from this document. Check that the file is valid and try again.',
+        ], 422);
+    }
+}
+
+
+public function extractImages(
+    Request $request,
+    int $businessId,
+    int $sourceId,
+    WebpageTextExtractor $extractor
+) {
+    $business = $request->user()
+        ->businesses()
+        ->findOrFail($businessId);
+
+    $source = $business->sources()->findOrFail($sourceId);
+
+    if ($source->source_type !== 'url' || empty($source->source_url)) {
+        return response()->json([
+            'message' => 'Images can only be extracted from webpage URL sources.',
+        ], 422);
+    }
+
+    try {
+        $images = $extractor->extractImages($source->source_url);
+
+        $metadata = $source->metadata ?? [];
+
+        $metadata['extracted_images'] = $images;
+        $metadata['images_extracted_at'] = now()->toISOString();
+
+        $source->metadata = $metadata;
+        $source->save();
+
+        return response()->json([
+            'message' => count($images) . ' business images extracted successfully.',
+            'images' => $images,
+            'total_images' => count($images),
+        ]);
+    } catch (Throwable $exception) {
+        Log::error('Business image extraction failed.', [
+            'business_id' => $business->id,
+            'source_id' => $source->id,
+            'error' => $exception->getMessage(),
+        ]);
+
+        return response()->json([
+            'message' => 'Could not extract images from this webpage. Please try again.',
+        ], 422);
+    }
+}
 
     public function extractFacts(
         Request $request,

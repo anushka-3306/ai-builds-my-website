@@ -55,6 +55,39 @@ class WebsiteHtmlRenderer
         );
     }
 
+/**
+ * Render an image only when its URL is a valid HTTP(S) URL.
+ */
+private function renderImage(
+    mixed $imageUrl,
+    string $alt = '',
+    string $class = ''
+): string {
+    if (!is_string($imageUrl) || trim($imageUrl) === '') {
+        return '';
+    }
+
+    $parts = parse_url($imageUrl);
+
+    if (
+        !is_array($parts) ||
+        !isset($parts['scheme'], $parts['host']) ||
+        !in_array(strtolower($parts['scheme']), ['http', 'https'], true) ||
+        isset($parts['user']) ||
+        isset($parts['pass'])
+    ) {
+        return '';
+    }
+
+    $url = e($imageUrl);
+    $safeAlt = e($alt);
+    $safeClass = e($class);
+
+    return '<img src="' . $url . '" alt="' . $safeAlt .
+        '" class="' . $safeClass .
+        '" loading="lazy" decoding="async">';
+}
+
     /**
      * Render an individual section using a layout appropriate
      * to the available content. No business facts are added here.
@@ -102,11 +135,21 @@ class WebsiteHtmlRenderer
             }
 
             $html .= '</div>';
-            $html .= '<div class="hero-decoration" aria-hidden="true">';
-            $html .= '<span class="decoration-orbit orbit-one"></span>';
-            $html .= '<span class="decoration-orbit orbit-two"></span>';
-            $html .= '<span class="decoration-core"></span>';
-            $html .= '</div>';
+            if (!empty($content['image_url'])) {
+    $html .= '<div class="hero-image-wrap">';
+    $html .= $this->renderImage(
+        $content['image_url'],
+        $content['image_alt'] ?? $headline,
+        'hero-image'
+    );
+    $html .= '</div>';
+} else {
+    $html .= '<div class="hero-decoration" aria-hidden="true">';
+    $html .= '<span class="decoration-orbit orbit-one"></span>';
+    $html .= '<span class="decoration-orbit orbit-two"></span>';
+    $html .= '<span class="decoration-core"></span>';
+    $html .= '</div>';
+}
             $html .= '</div>';
         } else {
             $html .= '<div class="section-inner">';
@@ -143,43 +186,59 @@ class WebsiteHtmlRenderer
         return $html;
     }
 
-    /**
-     * Render reusable cards for sections containing structured items.
-     */
-    private function renderItemCards(array $items): string
-    {
-        $cards = '';
 
-        foreach ($items as $item) {
-            if (!is_array($item)) {
-                continue;
-            }
+/**
+ * Render reusable cards for sections containing structured items.
+ */
+private function renderItemCards(array $items): string
+{
+    $cards = '';
 
-            $title = e($item['title'] ?? $item['name'] ?? '');
-
-            if ($title === '') {
-                continue;
-            }
-
-            $description = e($item['description'] ?? '');
-
-            $cards .= '<article class="content-card reveal-card">';
-            $cards .= '<div class="card-accent"></div>';
-            $cards .= '<h3>' . $title . '</h3>';
-
-            if ($description !== '') {
-                $cards .= '<p>' . $description . '</p>';
-            }
-
-            $cards .= '</article>';
+    foreach ($items as $item) {
+        if (!is_array($item)) {
+            continue;
         }
 
-        if ($cards === '') {
-            return '';
+        $rawTitle = $item['title'] ?? $item['name'] ?? '';
+        $title = e($rawTitle);
+
+        if ($title === '') {
+            continue;
         }
 
-        return '<div class="content-grid">' . $cards . '</div>';
+        $description = e($item['description'] ?? '');
+
+        $cards .= '<article class="content-card reveal-card">';
+
+        $image = $this->renderImage(
+            $item['image_url'] ?? null,
+            $item['image_alt'] ?? $rawTitle,
+            'card-image'
+        );
+
+        if ($image !== '') {
+            $cards .= '<div class="card-image-wrap">';
+            $cards .= $image;
+            $cards .= '</div>';
+        }
+
+        $cards .= '<div class="card-accent"></div>';
+        $cards .= '<h3>' . $title . '</h3>';
+
+        if ($description !== '') {
+            $cards .= '<p>' . $description . '</p>';
+        }
+
+        $cards .= '</article>';
     }
+
+    if ($cards === '') {
+        return '';
+    }
+
+    return '<div class="content-grid">' . $cards . '</div>';
+}
+
 
     /**
      * Wrap sections in a polished, responsive HTML document.
@@ -463,7 +522,25 @@ class WebsiteHtmlRenderer
             font-size: clamp(16px, 1.6vw, 19px);
             line-height: 1.75;
         }
+        .hero-image-wrap {
+    position: relative;
+    width: 100%;
+    max-width: 360px;
+    aspect-ratio: 4 / 3;
+    justify-self: center;
+    overflow: hidden;
+    border-radius: 24px;
+    background: var(--secondary);
+    box-shadow: 0 24px 55px rgba(30, 55, 42, 0.16);
+}
 
+.hero-image {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center;
+}
         .hero-decoration {
             position: relative;
             width: min(100%, 330px);
@@ -572,7 +649,27 @@ class WebsiteHtmlRenderer
             box-shadow: 0 7px 24px rgba(28, 39, 31, 0.045);
             transition: transform 320ms var(--ease-out), box-shadow 320ms ease, border-color 320ms ease;
         }
+        .card-image-wrap {
+    width: 100%;
+    height: 190px;
+    margin-bottom: 18px;
+    overflow: hidden;
+    border-radius: 14px;
+    background: var(--secondary);
+}
 
+.card-image {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center;
+    transition: transform 0.35s ease;
+}
+
+.content-card:hover .card-image {
+    transform: scale(1.04);
+}
         .content-card::after {
             content: '';
             position: absolute;
@@ -771,7 +868,7 @@ HTML;
             ? $color
             : '#315B4C';
     }
-    
+
 /**
  * Render and save a private preview, even when factual review
  * is still required. This does NOT approve or change section status.

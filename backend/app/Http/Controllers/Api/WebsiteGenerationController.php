@@ -33,8 +33,9 @@ class WebsiteGenerationController extends Controller
                 $business,
                 $result
             );
-
-            if (in_array($generation->status, ['completed', 'needs_review'], true)) {
+if ($generation->status === 'completed') {
+    $generation = $renderer->renderAndSave($generation);
+} elseif ($generation->status === 'needs_review') {
     $generation = $renderer->renderPreviewAndSave($generation);
 }
 

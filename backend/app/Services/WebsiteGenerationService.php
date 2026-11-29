@@ -128,13 +128,16 @@ public function getVerifiedBusinessFacts(Business $business): array
     /**
      * Build a category-aware website generation prompt.
      */
-    private function buildGenerationPrompt(array $facts): string
+    private function buildGenerationPrompt(array $facts, array $images = []): string
     {
         $verifiedFacts = json_encode(
             $facts,
             JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE
         );
-
+        $availableImages = json_encode(
+    $images,
+    JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
+);
         $category = $this->getBusinessCategory($facts);
 
         return <<<PROMPT
@@ -149,6 +152,21 @@ BUSINESS CATEGORY:
 
 VERIFIED BUSINESS FACTS:
 {$verifiedFacts}
+AVAILABLE REAL BUSINESS IMAGES:
+{$availableImages}
+
+IMAGE SELECTION RULES:
+
+1. Use only image URLs from the AVAILABLE REAL BUSINESS IMAGES list.
+2. Never invent, modify, reconstruct or guess an image URL.
+3. Select images based on their alt text and relevance to the section.
+4. Prefer suitable business, product or service images over decorative images.
+5. Use the main website image for the hero when appropriate.
+6. Do not use the same image repeatedly unless necessary.
+7. If no suitable image exists, use null.
+8. Do not treat an image as evidence for an unverified business claim.
+9. Do not generate image URLs from external stock image websites.
+10. Preserve the exact image URL supplied in the input.
 
 FACTUAL ACCURACY RULES:
 
@@ -351,6 +369,15 @@ Each section should contain:
 - A content object.
 
 Use structured content rather than HTML.
+
+IMAGE FIELDS:
+
+- A section may include an "image_url" field.
+- Use an exact URL from AVAILABLE REAL BUSINESS IMAGES.
+- For sections containing multiple items, individual items
+  may include an "image_url" field.
+- Use null when no relevant image is available.
+- Never generate image URLs yourself.
 
 For sections containing multiple items, use an items array.
 Every item must be supported by verified facts.
@@ -591,13 +618,18 @@ PROMPT;
             $sectionKey,
             $trustedFacts
         ): void {
-            if (in_array(
-                $key,
-                ['cta_text', 'button_text'],
-                true
-            )) {
-                return;
-            }
+         if (in_array(
+    $key,
+    [
+        'cta_text',
+        'button_text',
+        'image_url',
+        'image_alt',
+    ],
+    true
+)) {
+    return;
+}
 
             if (is_string($value) && trim($value) !== '') {
                 if ($this->isContextOnlyLabel($value, $trustedFacts)) {
@@ -794,7 +826,22 @@ public function validateEditedSections(
     {
         $facts = $this->getVerifiedBusinessFacts($business);
 
-        $prompt = $this->buildGenerationPrompt($facts);
+// Retrieve images extracted from the business's own webpages.
+$images = $business->sources()
+    ->where('source_type', 'url')
+    ->get()
+    ->flatMap(function ($source) {
+        return $source->metadata['extracted_images'] ?? [];
+    })
+    ->filter(function ($image) {
+        return !empty($image['image_url']);
+    })
+    ->unique('image_url')
+    ->take(20)
+    ->values()
+    ->all();
+
+$prompt = $this->buildGenerationPrompt($facts, $images);
 
         $response = $this->gemini->generateText($prompt);
 
@@ -895,11 +942,24 @@ public function validateEditedSections(
             );
         }
 
-        // Run factual validation only after structural validation.
-        $result['validation'] = $this->validateGeneratedSections(
-            $result['sections'],
-            $facts
-        );
+        // Validate all generated image URLs against extracted business images.
+// Match relevant extracted images to website items.
+$result['sections'] = $this->matchImagesToItems(
+    $result['sections'],
+    $images
+);
+
+// Validate all generated image URLs against extracted business images.
+$result['sections'] = $this->validateGeneratedImages(
+    $result['sections'],
+    $images
+);
+
+// Run factual validation only after structural validation.
+$result['validation'] = $this->validateGeneratedSections(
+    $result['sections'],
+    $facts
+);
 
         return $result;
     }
@@ -1306,4 +1366,268 @@ PROMPT;
             return $generation->load('sections');
         });
     }
+
+
+/**
+ * Match extracted business images to website items using
+ * descriptive image filenames and item names.
+ */
+
+/**
+ * Match extracted business images to website items using
+ * category-independent contextual keyword matching.
+ *
+ * Uses item names, descriptions, nested text, image filenames
+ * and alt text. Images without a meaningful match remain unused.
+ */
+private function matchImagesToItems(
+    array $sections,
+    array $availableImages
+): array {
+    $stopWords = [
+        'this', 'that', 'with', 'from', 'your', 'their',
+        'they', 'them', 'have', 'will', 'about', 'more',
+        'some', 'such', 'into', 'than', 'then', 'when',
+        'where', 'what', 'which', 'while', 'also',
+        'item', 'items', 'product', 'products',
+        'service', 'services', 'business', 'offering',
+        'offerings', 'explore', 'discover', 'available',
+    ];
+
+    $excludedTerms = [
+        'logo',
+        'icon',
+        'header-search',
+        'header-user',
+        'header-cart',
+        'footer',
+    ];
+
+    // Collect descriptive text recursively from an item.
+    $collectText = function (array $item) use (&$collectText): array {
+        $values = [];
+
+        foreach ($item as $key => $value) {
+            if (in_array(
+                strtolower((string) $key),
+                ['image_url', 'image_alt', 'url', 'link'],
+                true
+            )) {
+                continue;
+            }
+
+            if (is_string($value)) {
+                $values[] = $value;
+            } elseif (is_array($value)) {
+                $values = array_merge(
+                    $values,
+                    $collectText($value)
+                );
+            }
+        }
+
+        return $values;
+    };
+
+    // Normalize text into meaningful searchable keywords.
+    $getKeywords = function (string $text) use ($stopWords): array {
+        $text = mb_strtolower($text);
+
+        $text = preg_replace(
+            '/[^\p{L}\p{N}]+/u',
+            ' ',
+            $text
+        );
+
+        $tokens = preg_split('/\s+/', trim($text));
+
+        $keywords = [];
+
+        foreach ($tokens as $token) {
+            if (
+                mb_strlen($token) < 4 ||
+                in_array($token, $stopWords, true)
+            ) {
+                continue;
+            }
+
+            // Normalize simple plurals.
+            if (str_ends_with($token, 'ies') && mb_strlen($token) > 5) {
+                $token = mb_substr($token, 0, -3) . 'y';
+            } elseif (
+                str_ends_with($token, 's') &&
+                !str_ends_with($token, 'ss') &&
+                mb_strlen($token) > 4
+            ) {
+                $token = mb_substr($token, 0, -1);
+            }
+
+            $keywords[$token] = true;
+        }
+
+        return array_keys($keywords);
+    };
+
+    // Keep track of assigned images to avoid unnecessary repetition.
+    $usedImages = [];
+
+    foreach ($sections as &$section) {
+        if (
+            !isset($section['content']['items']) ||
+            !is_array($section['content']['items'])
+        ) {
+            continue;
+        }
+
+        foreach ($section['content']['items'] as &$item) {
+            if (!is_array($item)) {
+                continue;
+            }
+
+            // Preserve an image already selected by Gemini.
+            if (!empty($item['image_url'])) {
+                continue;
+            }
+
+            $itemText = implode(' ', $collectText($item));
+            $itemKeywords = $getKeywords($itemText);
+
+            if (empty($itemKeywords)) {
+                continue;
+            }
+
+            $bestImage = null;
+            $bestScore = 0;
+
+            foreach ($availableImages as $imageIndex => $image) {
+                $imageUrl = $image['image_url'] ?? '';
+
+                if (
+                    !is_string($imageUrl) ||
+                    $imageUrl === '' ||
+                    isset($usedImages[$imageIndex])
+                ) {
+                    continue;
+                }
+
+                $filename = mb_strtolower(
+                    basename(
+                        (string) parse_url($imageUrl, PHP_URL_PATH)
+                    )
+                );
+
+                $altText = mb_strtolower(
+                    $image['alt'] ?? ''
+                );
+
+                $excluded = false;
+
+                foreach ($excludedTerms as $term) {
+                    if (
+                        str_contains($filename, $term) ||
+                        str_contains($altText, $term)
+                    ) {
+                        $excluded = true;
+                        break;
+                    }
+                }
+
+                if ($excluded) {
+                    continue;
+                }
+
+                $searchableText = strtolower(
+    $filename . ' ' .
+    $altText . ' ' .
+    ($image['context_heading'] ?? '') . ' ' .
+    ($image['context_text'] ?? '') . ' ' .
+    ($image['context_container'] ?? '')
+);
+                $score = 0;
+
+                foreach ($itemKeywords as $keyword) {
+                    // Substring matching supports compound filenames
+                    // such as "boldblend_front.jpg".
+                    if (str_contains($searchableText, $keyword)) {
+                        $score++;
+                    }
+                }
+
+                if ($score > $bestScore) {
+                    $bestScore = $score;
+                    $bestImage = $imageIndex;
+                }
+            }
+
+            // Require at least one meaningful keyword match.
+            if ($bestImage !== null && $bestScore >= 1) {
+                $selectedImage = $availableImages[$bestImage];
+
+                $item['image_url'] = $selectedImage['image_url'];
+                $item['image_alt'] = $selectedImage['alt']
+                    ?? ($item['title'] ?? $item['name'] ?? '');
+
+                $usedImages[$bestImage] = true;
+            }
+        }
+
+        unset($item);
+    }
+
+    unset($section);
+
+    return $sections;
+}
+
+
+/**
+ * Allow only image URLs extracted from the business's own sources.
+ */
+private function validateGeneratedImages(
+    array $sections,
+    array $availableImages
+): array {
+    $allowedUrls = array_flip(
+        array_column($availableImages, 'image_url')
+    );
+
+    foreach ($sections as &$section) {
+        if (!isset($section['content']) || !is_array($section['content'])) {
+            continue;
+        }
+
+        $imageUrl = $section['content']['image_url'] ?? null;
+
+        if (
+            !is_string($imageUrl) ||
+            !isset($allowedUrls[$imageUrl])
+        ) {
+            $section['content']['image_url'] = null;
+        }
+
+        if (!empty($section['content']['items']) && is_array($section['content']['items'])) {
+            foreach ($section['content']['items'] as &$item) {
+                if (!is_array($item)) {
+                    continue;
+                }
+
+                $itemImageUrl = $item['image_url'] ?? null;
+
+                if (
+                    !is_string($itemImageUrl) ||
+                    !isset($allowedUrls[$itemImageUrl])
+                ) {
+                    $item['image_url'] = null;
+                }
+            }
+
+            unset($item);
+        }
+    }
+
+    unset($section);
+
+    return $sections;
+}
+
 }

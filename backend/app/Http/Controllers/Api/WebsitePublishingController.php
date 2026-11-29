@@ -46,7 +46,7 @@ class WebsitePublishingController extends Controller
 
             $website->website_generation_id = $generation->id;
             $website->domain = null;
-            $website->public_url = url('/sites/' . $slug);
+           $website->public_url = rtrim(config('app.url'), '/') . '/sites/' . $slug;
             $website->status = 'published';
             $website->published_at = now();
             $website->unpublished_at = null;
