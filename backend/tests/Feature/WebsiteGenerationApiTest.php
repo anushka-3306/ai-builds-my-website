@@ -93,14 +93,14 @@ class WebsiteGenerationApiTest extends TestCase
             ->andReturn($result);
 
         $service->shouldReceive('saveGeneration')
-    ->once()
-    ->with(
-        Mockery::on(
-            fn ($value) => $value->id === $business->id
-        ),
-        $result
-    )
-    ->andReturn($generation);
+            ->once()
+            ->with(
+                Mockery::on(
+                    fn ($value) => $value->id === $business->id
+                ),
+                $result
+            )
+            ->andReturn($generation);
 
         $this->app->instance(
             WebsiteGenerationService::class,
@@ -109,12 +109,17 @@ class WebsiteGenerationApiTest extends TestCase
 
         $renderer = Mockery::mock(WebsiteHtmlRenderer::class);
 
-        $renderer->shouldReceive('renderAndSave')
+        $renderer->shouldReceive('renderPreviewAndSave')
             ->once()
             ->with(Mockery::on(
                 fn ($value) => $value->id === $generation->id
             ))
-            ->andReturn($generation);
+            ->andReturnUsing(function ($value) {
+                $value->generated_html =
+                    '<html><body>Test website</body></html>';
+
+                return $value;
+            });
 
         $this->app->instance(
             WebsiteHtmlRenderer::class,
@@ -126,21 +131,15 @@ class WebsiteGenerationApiTest extends TestCase
         );
 
         $response->assertCreated()
-            ->assertJsonPath(
-                'generation.status',
-                'completed'
-            )
-            ->assertJsonPath(
-                'generation.preview_available',
-                true
-            )
+            ->assertJsonPath('generation.status', 'completed')
+            ->assertJsonPath('generation.preview_available', true)
             ->assertJsonPath(
                 'generation.sections.0.section_key',
                 'hero'
             );
     }
 
-    public function test_generation_requiring_review_is_not_rendered(): void
+    public function test_generation_requiring_review_can_be_previewed_without_approval(): void
     {
         $user = User::factory()->create();
         $business = $this->createBusiness($user);
@@ -173,6 +172,18 @@ class WebsiteGenerationApiTest extends TestCase
 
         $renderer = Mockery::mock(WebsiteHtmlRenderer::class);
 
+        $renderer->shouldReceive('renderPreviewAndSave')
+            ->once()
+            ->with(Mockery::on(
+                fn ($value) => $value->id === $generation->id
+            ))
+            ->andReturnUsing(function ($value) {
+                $value->generated_html =
+                    '<html><body>Preview requiring review</body></html>';
+
+                return $value;
+            });
+
         $renderer->shouldNotReceive('renderAndSave');
 
         $this->app->instance(
@@ -185,13 +196,11 @@ class WebsiteGenerationApiTest extends TestCase
         );
 
         $response->assertCreated()
+            ->assertJsonPath('generation.status', 'needs_review')
+            ->assertJsonPath('generation.preview_available', true)
             ->assertJsonPath(
-                'generation.status',
+                'generation.sections.0.status',
                 'needs_review'
-            )
-            ->assertJsonPath(
-                'generation.preview_available',
-                false
             );
     }
 

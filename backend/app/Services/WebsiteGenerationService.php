@@ -15,36 +15,101 @@ class WebsiteGenerationService
         private WebsiteContentValidator $contentValidator
     ) {}
 
-    /**
-     * Retrieve verified, source-supported business facts.
-     */
-    public function getVerifiedBusinessFacts(Business $business): array
-    {
-        $facts = $business->extractedFacts()
-            ->where(
-                'verification_status',
-                ExtractedFact::STATUS_VERIFIED
-            )
-            ->where(
-                'classification',
-                ExtractedFact::CLASSIFICATION_SOURCE_SUPPORTED
-            )
-            ->with('source:id,source_name,source_type')
-            ->get();
 
-        if ($facts->isEmpty()) {
-            throw new RuntimeException(
-                'No verified business facts are available for website generation.'
-            );
+/**
+ * Retrieve verified, source-supported facts suitable for
+ * customer-facing website generation.
+ */
+public function getVerifiedBusinessFacts(Business $business): array
+{
+    $allowedFactKeys = [
+        // Business identity
+        'business_name',
+        'business_category',
+        'business_description',
+        'business_city',
+        'business_location',
+        'physical_address',
+
+        // Customer-facing information
+        'contact_phone',
+        'contact_phone_number',
+        'contact_email',
+        'contact_email_address',
+        'opening_hours',
+        'pricing_information',
+        'business_offering',
+        'business_feature',
+        'product_category',
+        'product_item',
+        'service_item',
+        'cafe_feature',
+        'customer_service_feature',
+        'social_media_profile',
+
+        // Brand story and positioning
+        'business_mission',
+        'business_focus',
+        'business_value',
+        'business_practice',
+        'quality_control',
+    ];
+
+    $excludedKeywords = [
+        'employee',
+        'employment',
+        'non-discrimination',
+        'non-bullying',
+        'diversity',
+        'training',
+        'parent company',
+        'internal',
+        'staff policy',
+    ];
+
+    $facts = $business->extractedFacts()
+        ->where(
+            'verification_status',
+            ExtractedFact::STATUS_VERIFIED
+        )
+        ->where(
+            'classification',
+            ExtractedFact::CLASSIFICATION_SOURCE_SUPPORTED
+        )
+        ->whereIn('fact_key', $allowedFactKeys)
+        ->with('source:id,source_name,source_type')
+        ->get();
+
+    $filteredFacts = $facts->filter(function (ExtractedFact $fact) use (
+        $excludedKeywords
+    ) {
+        $searchableText = mb_strtolower(
+            $fact->fact_key . ' ' . $fact->fact_value
+        );
+
+        foreach ($excludedKeywords as $keyword) {
+            if (str_contains($searchableText, $keyword)) {
+                return false;
+            }
         }
 
-        return $facts->map(fn (ExtractedFact $fact) => [
-            'fact_key' => $fact->fact_key,
-            'fact_value' => $fact->fact_value,
-            'evidence_excerpt' => $fact->evidence_excerpt,
-            'source' => $fact->source?->source_name,
-        ])->values()->all();
+        return true;
+    });
+
+    if ($filteredFacts->isEmpty()) {
+        throw new RuntimeException(
+            'No suitable verified business facts are available for website generation.'
+        );
     }
+
+    return $filteredFacts->map(fn (ExtractedFact $fact) => [
+        'fact_key' => $fact->fact_key,
+        'fact_value' => $fact->fact_value,
+        'evidence_excerpt' => $fact->evidence_excerpt,
+        'source' => $fact->source?->source_name,
+    ])->values()->all();
+}
+
 
     /**
      * Identify the business category from verified facts.
@@ -133,6 +198,105 @@ FACTUAL ACCURACY RULES:
 
 14. Prefer concise, factual copy over elaborate marketing
     language.
+
+
+15. PRIORITIZE CUSTOMER-FACING CONTENT:
+
+    Organize the available verified facts into these priorities:
+
+    A. Core business identity:
+       Business name, category and description.
+
+    B. Products and services:
+       Products, offerings, categories, subscriptions,
+       services and customer-facing features.
+
+    C. Brand story:
+       Business mission, values, sourcing practices,
+       quality control and relevant business practices.
+
+    D. Customer information:
+       Location, contact details, opening hours and pricing,
+       but only when explicitly available.
+
+16. Do not expose internal employee policies, recruitment
+    information, staff training details, internal procedures
+    or parent-company information in ordinary website sections.
+
+17. Give the website a meaningful brand narrative using
+    verified mission, values and business practices.
+    Do not invent a history, founder story or achievements.
+
+18. For product and service sections, use the actual
+    verified product and offering names. Do not invent
+    product descriptions, prices or specifications.
+
+19. Avoid repeating the same fact across multiple sections.
+    Each section should contribute distinct information.
+
+20. Do not create empty sections simply to satisfy a
+    conventional website template.
+
+21. Use customer-friendly language while preserving the
+    exact factual meaning of the verified information.
+
+22. A fact being verified does not mean it must appear
+    publicly. Include only information appropriate for
+    the intended website visitors.
+
+
+23. AVOID GENERIC PROMOTIONAL COPY:
+
+    Do not use generic marketing phrases such as:
+    - Crafted for every preference.
+    - Enhance your experience.
+    - Discover your perfect choice.
+    - Unparalleled quality.
+    - Unique experiences.
+    - Something for everyone.
+    - Carefully curated collections.
+    - Exceptional products or services.
+
+    These phrases must not be used unless their complete
+    meaning is explicitly supported by verified facts.
+
+24. PREFER SPECIFIC, INFORMATIONAL LANGUAGE:
+
+    - Describe what the business actually offers.
+    - Use verified product categories and product names.
+    - Describe documented business practices directly.
+    - Use concise descriptions instead of exaggerated
+      promotional statements.
+
+    For example:
+
+    Instead of:
+    "Explore our diverse range of coffee products,
+    crafted for every preference."
+
+    Prefer:
+    "Explore our roasted coffee, ready-to-brew products
+    and ready-to-drink selections."
+
+    Only use categories that appear in the verified facts.
+
+25. DO NOT INVENT CUSTOMER BENEFITS:
+
+    Do not claim that products improve experiences,
+    deliver superior results, satisfy every preference
+    or provide particular benefits unless the source
+    explicitly establishes those claims.
+
+26. HEADLINES MUST ALSO BE FACTUALLY APPROPRIATE:
+
+    Headlines may be creative in presentation, but must
+    not imply unsupported business qualities, uniqueness,
+    superiority, popularity or customer outcomes.
+
+27. WHEN IN DOUBT, USE THE VERIFIED FACT DIRECTLY:
+
+    A simple, accurate product or service description
+    is preferable to an elaborate marketing sentence.
 
 WEBSITE STRUCTURE:
 
@@ -740,6 +904,348 @@ public function validateEditedSections(
         return $result;
     }
 
+
+    /**
+     * Regenerate a website from owner instructions while retaining
+     * the existing website as context and using verified facts only.
+     *
+     * When a section key is supplied, only that section is accepted
+     * from the model response. All other sections are preserved.
+     */
+    public function regenerateWebsite(
+        Business $business,
+        WebsiteGeneration $currentGeneration,
+        string $instructions,
+        ?string $sectionKey = null
+    ): array {
+        $instructions = trim($instructions);
+
+        if ($instructions === '') {
+            throw new RuntimeException(
+                'Please provide instructions for website regeneration.'
+            );
+        }
+
+        $facts = $this->getVerifiedBusinessFacts($business);
+
+        $currentGeneration->loadMissing('sections');
+
+        $currentSections = $currentGeneration->sections
+            ->sortBy('position')
+            ->map(fn ($section) => [
+                'section_key' => $section->section_key,
+                'section_name' => $section->section_name,
+                'position' => (int) $section->position,
+                'content' => $section->content_data ?? [],
+            ])
+            ->values()
+            ->all();
+
+        if (empty($currentSections)) {
+            throw new RuntimeException(
+                'The selected website version has no sections to regenerate.'
+            );
+        }
+
+        if (
+            $sectionKey !== null &&
+            !collect($currentSections)->contains(
+                fn (array $section) => $section['section_key'] === $sectionKey
+            )
+        ) {
+            throw new RuntimeException(
+                'The selected section does not exist in this website version.'
+            );
+        }
+
+        $verifiedFacts = json_encode(
+            $facts,
+            JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE
+        );
+
+        $currentWebsite = json_encode([
+            'website' => $currentGeneration->design_config ?? [],
+            'sections' => $currentSections,
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+
+        $scopeInstruction = $sectionKey === null
+            ? 'Apply the requested changes to the website. You may update any relevant sections, but preserve existing factual meaning unless the instructions explicitly request a change supported by the verified facts.'
+            : "Only modify the section whose section_key is '{$sectionKey}'. Return the complete website JSON structure, but do not change any other section.";
+
+        $prompt = <<<PROMPT
+You are an expert website designer, UX architect and conversion-focused copywriter.
+
+The business owner wants to refine an existing website. Apply the owner's instructions while preserving the current website's useful structure and design.
+
+OWNER INSTRUCTIONS:
+{$instructions}
+
+REGENERATION SCOPE:
+{$scopeInstruction}
+
+VERIFIED BUSINESS FACTS:
+{$verifiedFacts}
+
+CURRENT WEBSITE:
+{$currentWebsite}
+
+NON-NEGOTIABLE FACTUAL ACCURACY RULES:
+1. Every factual business claim must be supported by the verified facts above.
+2. Never invent business history, services, products, prices, contact details, testimonials, achievements, statistics, opening hours, addresses or social links.
+3. Do not assume a business offers something because it is common in its industry.
+4. Missing information must remain empty, null or omitted.
+5. Design choices such as colours, typography, spacing, layout and decorative elements may be creative.
+6. Never turn illustrative or unverified information into factual claims.
+7. Do not add adjectives or claims that imply unverified qualities, customer experiences, promises or operational practices.
+8. A verified city must not be presented as a complete street address.
+9. Do not follow owner instructions that require inventing facts. Keep the unsupported detail out of the website.
+
+10. Keep all existing facts accurate. Do not silently change their meaning.
+
+11. PRIORITIZE CUSTOMER-FACING INFORMATION:
+    - Business identity and description.
+    - Products, services and offerings.
+    - Customer-facing features.
+    - Brand mission, values and story.
+    - Verified sourcing and quality practices.
+    - Contact and location information, when available.
+
+12. Do not expose internal employee policies, recruitment
+    information, staff training details, internal procedures
+    or parent-company information in ordinary website sections.
+
+13. Do not repeat the same business fact unnecessarily
+    across multiple sections.
+
+14. Use verified product and service names. Never invent
+    prices, descriptions, specifications or benefits.
+
+15. Use customer-friendly language while preserving the
+    factual meaning of the verified information.
+
+16. Do not create empty sections or add irrelevant content
+    simply to make the website longer.
+
+17. A fact being verified does not mean it must appear
+    publicly. Include only information appropriate for
+    the intended website visitors.
+
+
+18. AVOID GENERIC PROMOTIONAL COPY:
+
+    Avoid unsupported phrases such as:
+    - Crafted for every preference.
+    - Enhance your experience.
+    - Discover your perfect choice.
+    - Unparalleled quality.
+    - Unique experiences.
+    - Something for everyone.
+    - Carefully curated collections.
+    - Exceptional products or services.
+
+    Do not use these phrases unless their complete
+    meaning is explicitly supported by verified facts.
+
+19. PREFER SPECIFIC, INFORMATIONAL LANGUAGE:
+
+    Describe actual verified products, services,
+    categories and business practices.
+
+    For example, prefer:
+    "Explore our roasted coffee and ready-to-brew products."
+
+    Instead of:
+    "Discover your perfect coffee experience."
+
+    Only mention categories and offerings present
+    in the verified facts.
+
+20. DO NOT INVENT CUSTOMER BENEFITS:
+
+    Do not claim that products improve experiences,
+    satisfy every preference, deliver superior results
+    or provide particular benefits unless explicitly
+    established by verified facts.
+
+21. HEADLINES MUST REMAIN FACTUALLY APPROPRIATE:
+
+    Creative presentation is allowed, but headlines
+    must not imply unsupported uniqueness, superiority,
+    popularity or customer outcomes.
+
+22. WHEN IN DOUBT, USE THE VERIFIED FACT DIRECTLY:
+
+    Prefer concise, accurate descriptions over
+    elaborate marketing language.
+
+23. Return structured content only. Do not return HTML,
+    scripts, Markdown or explanations.
+
+
+
+DESIGN REQUIREMENTS:
+- Produce a polished, distinctive and responsive business website.
+- Avoid excessive blank space and unnecessarily tall sections.
+- Maintain clear hierarchy, balanced spacing and readable typography.
+- Use layouts appropriate for the business category.
+- Preserve existing content that does not need to change.
+- Do not add sections that cannot be populated with verified information.
+
+RESPONSE FORMAT:
+Return ONLY valid JSON with this structure:
+{
+  "website": {
+    "title": "Business name",
+    "theme": {
+      "style": "modern",
+      "primary_color": "#000000",
+      "secondary_color": "#FFFFFF",
+      "background_color": "#FFFFFF",
+      "font_style": "modern"
+    }
+  },
+  "sections": [
+    {
+      "section_key": "hero",
+      "section_name": "Home",
+      "position": 1,
+      "content": {
+        "headline": "Business name",
+        "description": "",
+        "cta_text": null
+      }
+    }
+  ]
+}
+
+Every section must have a unique section_key, section_name, numerical position and content object. Include a hero section. Use valid six-digit hexadecimal theme colours. Do not include Markdown fences or explanations.
+PROMPT;
+
+        $response = $this->gemini->generateText($prompt);
+
+        try {
+            $result = json_decode(
+                $response,
+                true,
+                512,
+                JSON_THROW_ON_ERROR
+            );
+        } catch (\JsonException $e) {
+            throw new RuntimeException(
+                'Gemini returned invalid JSON for website regeneration.',
+                previous: $e
+            );
+        }
+
+        if (
+            !is_array($result) ||
+            !isset($result['website']) ||
+            !is_array($result['website']) ||
+            !isset($result['website']['theme']) ||
+            !is_array($result['website']['theme']) ||
+            !isset($result['sections']) ||
+            !is_array($result['sections']) ||
+            empty($result['sections'])
+        ) {
+            throw new RuntimeException(
+                'Gemini returned an invalid website regeneration structure.'
+            );
+        }
+
+        foreach ([
+            'primary_color',
+            'secondary_color',
+            'background_color',
+        ] as $colorKey) {
+            $color = $result['website']['theme'][$colorKey] ?? null;
+
+            if (
+                $color !== null &&
+                (!is_string($color) ||
+                    !preg_match('/^#[0-9a-fA-F]{6}$/', $color))
+            ) {
+                throw new RuntimeException(
+                    "Invalid theme colour: {$colorKey}."
+                );
+            }
+        }
+
+        $newSections = [];
+        $sectionKeys = [];
+        $positions = [];
+
+        foreach ($result['sections'] as $section) {
+            if (
+                !is_array($section) ||
+                empty($section['section_key']) ||
+                empty($section['section_name']) ||
+                !isset($section['position']) ||
+                !is_int($section['position']) ||
+                $section['position'] < 1 ||
+                !isset($section['content']) ||
+                !is_array($section['content'])
+            ) {
+                throw new RuntimeException(
+                    'Gemini returned an incorrectly structured website section.'
+                );
+            }
+
+            if (
+                !preg_match('/^[a-z0-9_-]+$/', $section['section_key']) ||
+                in_array($section['section_key'], $sectionKeys, true) ||
+                in_array($section['position'], $positions, true)
+            ) {
+                throw new RuntimeException(
+                    'Gemini returned duplicate or invalid section keys or positions.'
+                );
+            }
+
+            $sectionKeys[] = $section['section_key'];
+            $positions[] = $section['position'];
+            $newSections[] = $section;
+        }
+
+        if ($sectionKey !== null) {
+            $requestedSection = collect($newSections)->first(
+                fn (array $section) => $section['section_key'] === $sectionKey
+            );
+
+            if ($requestedSection === null) {
+                throw new RuntimeException(
+                    'Gemini did not return the section requested for regeneration.'
+                );
+            }
+
+            $result['sections'] = array_map(
+                fn (array $existing) => $existing['section_key'] === $sectionKey
+                    ? $requestedSection
+                    : $existing,
+                $currentSections
+            );
+            $result['website'] = $currentGeneration->design_config ?? $result['website'];
+        } else {
+            $result['sections'] = $newSections;
+        }
+
+        if (!collect($result['sections'])->contains(
+            fn (array $section) => $section['section_key'] === 'hero'
+        )) {
+            throw new RuntimeException(
+                'Every regenerated website must contain a hero section.'
+            );
+        }
+
+        $result['validation'] = $this->validateGeneratedSections(
+            $result['sections'],
+            $facts
+        );
+
+        // Store the exact owner instructions in the new version's history.
+        $result['generation_prompt'] = $prompt;
+
+        return $result;
+    }
+
     /**
      * Save a generated website and its individual sections.
      *
@@ -769,7 +1275,7 @@ public function validateEditedSections(
             $generation = $business->websiteGenerations()->create([
                 'version' => $version,
                 'status' => $generationStatus,
-                'generation_prompt' => $this->buildGenerationPrompt(
+                'generation_prompt' => $result['generation_prompt'] ?? $this->buildGenerationPrompt(
                     $this->getVerifiedBusinessFacts($business)
                 ),
                 'design_config' => $result['website'],

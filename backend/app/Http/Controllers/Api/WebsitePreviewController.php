@@ -27,9 +27,9 @@ class WebsitePreviewController extends Controller
 
         // Do not preview incomplete generations.
         if (
-            $generation->status !== 'completed' ||
-            empty($generation->generated_html)
-        ) {
+    !in_array($generation->status, ['completed', 'needs_review'], true) ||
+    empty($generation->generated_html)
+) {
             return response()->json([
                 'message' => 'This website generation is not ready for preview.',
             ], 422);

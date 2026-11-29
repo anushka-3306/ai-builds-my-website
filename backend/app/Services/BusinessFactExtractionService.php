@@ -24,7 +24,7 @@ class BusinessFactExtractionService
             throw new RuntimeException('The source has no extracted text.');
         }
 
-        $prompt = $this->buildPrompt($source->extracted_text);
+        $prompt = $this->buildPrompt($business, $source->extracted_text);
 
         $response = $this->gemini->generateText($prompt);
 
@@ -63,7 +63,8 @@ class BusinessFactExtractionService
                     !is_array($fact) ||
                     empty($fact['fact_key']) ||
                     !isset($fact['fact_value']) ||
-                    !in_array($fact['classification'] ?? null, $allowedClassifications, true)
+                    !in_array($fact['classification'] ?? null, $allowedClassifications, true) ||
+                    ($fact['relevance'] ?? null) !== 'business_relevant'
                 ) {
                     continue;
                 }
@@ -100,28 +101,95 @@ class BusinessFactExtractionService
         ];
     }
 
-    private function buildPrompt(string $sourceText): string
+    private function buildPrompt(Business $business, string $sourceText): string
     {
+        $businessContext = json_encode([
+            'business_name' => $business->name,
+            'business_category' => $business->business_type,
+            'business_city' => $business->city,
+            'business_description' => $business->description,
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+
         return <<<PROMPT
-You are a careful business-information extraction system.
+You are a strict business-information extraction system for an AI website builder.
 
-Extract business facts from the source text below.
+Your task is to extract useful, factual information about the SPECIFIC BUSINESS described below.
 
-STRICT RULES:
-1. Never invent or assume business information.
-2. Extract only information explicitly present in the source.
-3. Classify each fact as exactly one of:
-   - source_supported: explicitly presented as actual business information.
-   - illustrative: explicitly described as fictional, sample, hypothetical, or illustrative.
-   - needs_confirmation: ambiguous or uncertain information.
-4. Do not treat illustrative facts as confirmed business information.
-5. Preserve exact values, names, and wording wherever possible.
-6. evidence_excerpt must be a short, exact excerpt from the source supporting the fact.
-7. confidence_score must be a number between 0 and 1 representing extraction confidence, not real-world verification.
-8. List missing business information separately. Do not fill gaps yourself.
-9. If the source does not contain enough information, return empty arrays rather than guessing.
+BUSINESS CONTEXT:
+{$businessContext}
 
-Return only valid JSON in this exact structure:
+IMPORTANT: The source may contain general webpage content, technical documentation, legal policies, unrelated information, or information about another organization.
+
+Only extract facts that genuinely describe the business whose website is being created.
+
+BUSINESS RELEVANCE RULES:
+
+A fact is business_relevant only if it provides useful information about this specific business, such as:
+
+- Business name and identity.
+- Business category and description.
+- Products, services, menu items, and offerings.
+- Product or service descriptions.
+- Physical location and address.
+- Contact details, phone numbers, and email addresses.
+- Opening hours and business availability.
+- Pricing explicitly associated with the business.
+- Business-specific features, facilities, and amenities.
+- Business-specific policies and customer information.
+- Social media profiles and official business links.
+- Other information that would genuinely help a visitor understand or contact this business.
+
+A fact is NOT business_relevant if it describes:
+
+- Generic website or domain information.
+- Domain registration, domain availability, or DNS.
+- Technical documentation, APIs, hosting, or infrastructure.
+- Generic website security or service limitations.
+- Copyright notices unrelated to the business.
+- General recommendations or instructions.
+- Generic legal disclaimers or technical policies.
+- Information about an unrelated organization.
+- Webpage metadata that does not describe the business.
+- Dates describing document revisions rather than business events.
+
+CRITICAL RELEVANCE TEST:
+
+Before extracting each fact, ask:
+
+"Would a visitor to this specific business's website find this information useful for understanding its products, services, location, identity, or customer experience?"
+
+If the answer is no, DO NOT extract it.
+
+For example:
+- "We serve specialty coffee and fresh bakery products" can be relevant.
+- "Our shop is located in Mumbai" can be relevant.
+- "Example domains are reserved for documentation purposes" is NOT relevant.
+- "This service is not designed for production applications" is NOT relevant.
+- "Last revised 2026-09-27" is NOT a business revision date unless explicitly stated to describe the business.
+
+STRICT EXTRACTION RULES:
+
+1. Never invent, assume, infer, or fabricate business information.
+2. Extract only facts explicitly supported by the source.
+3. Do not treat information about another organization as information about this business.
+4. If the source is unrelated to the business, return an empty facts array.
+5. Do not extract generic technical information just because it appears in the source.
+6. Classify each relevant fact as exactly one of:
+
+   - source_supported: Explicitly presented as actual information about this business.
+   - illustrative: Explicitly described as fictional, sample, hypothetical, or illustrative.
+   - needs_confirmation: Business-related information that is ambiguous or uncertain.
+
+7. Never classify irrelevant information as source_supported.
+8. Preserve exact values, names, and wording wherever possible.
+9. evidence_excerpt must be a short, exact excerpt from the source supporting the fact.
+10. confidence_score must be a number between 0 and 1 representing extraction confidence, not real-world verification.
+11. List missing business information separately. Do not fill gaps yourself.
+12. Do not mark a missing field as missing if the source actually provides it.
+13. Do not invent missing-information reasons based on assumptions.
+14. Return empty arrays when the source contains no relevant business information.
+
+Return ONLY valid JSON in this exact structure:
 
 {
   "facts": [
@@ -129,6 +197,7 @@ Return only valid JSON in this exact structure:
       "fact_key": "business_name",
       "fact_value": "Example Business",
       "classification": "source_supported",
+      "relevance": "business_relevant",
       "confidence_score": 0.99,
       "evidence_excerpt": "Exact supporting text from the source"
     }
@@ -140,6 +209,12 @@ Return only valid JSON in this exact structure:
     }
   ]
 }
+
+Every fact MUST include relevance:
+- business_relevant
+- irrelevant
+
+Never omit this field.
 
 SOURCE TEXT:
 {$sourceText}
