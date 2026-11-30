@@ -1,0 +1,25 @@
+# Environment files and secrets
+.env
+.env.*
+!.env.example
+
+# Dependencies
+/node_modules/
+/backend/vendor/
+/frontend/node_modules/
+
+# Build outputs
+/frontend/dist/
+/frontend/dist-ssr/
+/backend/public/build/
+
+# Logs and temporary files
+*.log
+npm-debug.log*
+/backend/.phpunit.result.cache
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

@@ -282,7 +282,7 @@ The application therefore uses service-level error handling and stores generatio
 
 ---
 
-## 13. Known Limitations and Future Improvements
+## 13. Current Limitations
 
 The current implementation focuses on demonstrating the complete business-to-website workflow. The following areas can be improved further:
 
@@ -297,12 +297,53 @@ The current implementation focuses on demonstrating the complete business-to-web
 
 ---
 
-## 14. Final Design Principle
+## 14. Scope Decisions — What We Cut and Why
 
-The central design principle behind SiteCraft AI is:
+During development, we prioritised completing the core business-to-website workflow within the available time. Some features were deliberately kept outside the initial implementation.
+
+| Feature or approach | Decision | Reason |
+|---|---|---|
+| Permanent hosting and custom domains | Deferred | The current implementation uses Cloudflare Quick Tunnels for demonstrating public access. Production hosting requires additional infrastructure. |
+| Fully automated website fact approval | Not implemented | Business owners should review and verify extracted information rather than automatically trusting AI-generated facts. |
+| AI-generated or stock imagery | Excluded from the current image workflow | We prioritised using genuine images extracted from the business's supplied sources. |
+| Full visual image understanding | Deferred | Current image matching uses metadata and surrounding textual context. Visual similarity analysis would require additional processing. |
+| JavaScript-rendered website scraping | Deferred | The current extraction approach focuses on accessible HTML pages. |
+| Custom-domain management | Deferred | A stable domain and DNS configuration are outside the current demonstration scope. |
+| Complex drag-and-drop website editing | Deferred | The initial focus is on structured website generation, section-level content management and regeneration. |
+| Production-scale background processing | Deferred | The current implementation focuses on demonstrating the complete workflow rather than large-scale asynchronous processing. |
+
+These decisions were made to prioritise source-grounded generation, fact verification, structured website creation and publication over additional features that would increase implementation complexity.
+
+---
+
+## 15. What's Next
+
+The following improvements are prioritised for future development.
+
+### High priority
+1. Deploy the application on permanent production infrastructure.
+2. Implement stable public URLs and custom-domain support.
+3. Strengthen URL ingestion security, including DNS rebinding and redirect-based SSRF protection.
+4. Expand automated integration and end-to-end testing.
+5. Improve section-level editing and regeneration.
+
+### Medium priority
+6. Introduce visual image understanding for more accurate image-to-product matching.
+7. Support JavaScript-rendered business websites.
+8. Introduce background jobs for long-running extraction and generation tasks.
+9. Improve AI evaluation for factual accuracy and generated website quality.
+
+### Long-term improvements
+10. Introduce more advanced website design customisation.
+11. Support additional business document and data formats.
+12. Improve scalability, monitoring and operational reliability.
+
+---
+
+## 16. Final Design Principle
 
 **Generate websites from verified business information, not from assumptions.**
 
-The platform combines source ingestion, AI-assisted fact extraction, owner verification, contextual image selection, structured website generation and public publishing into one workflow.
+SiteCraft AI brings together source ingestion, AI-assisted fact extraction, owner verification, contextual image selection, structured website generation and public publishing.
 
-The objective is not merely to generate attractive web pages, but to help businesses create useful websites while maintaining control over the accuracy of their information.
+The objective is to make website creation accessible to businesses while maintaining control over the accuracy and relevance of the information presented.
